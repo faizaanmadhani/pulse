@@ -65,6 +65,11 @@ class DeviceSyncView extends StatelessWidget {
 
           // Synced Data Summary
           _buildSyncSummaryCard(),
+
+          const SizedBox(height: 16),
+
+          // App Version & GitHub Releases Auto-Update Card
+          _buildAppUpdateCard(context),
         ],
       ),
     );
@@ -500,6 +505,129 @@ class DeviceSyncView extends StatelessWidget {
             'All Garmin API requests are sent directly from your Mac to Garmin Connect. Your password is never saved; only your OAuth session token is stored locally in macOS Application Support with user-only permissions.',
             style: AppTypography.bodyMd,
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAppUpdateCard(BuildContext context) {
+    final update = appState.availableUpdate;
+    final isChecking = appState.isCheckingForUpdates;
+    final isInstalling = appState.isInstallingUpdate;
+
+    return MacCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: (update != null ? AppColors.runTertiary : AppColors.accent)
+                      .withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  update != null
+                      ? CupertinoIcons.arrow_down_circle_fill
+                      : CupertinoIcons.cloud_download,
+                  size: 18,
+                  color: update != null ? AppColors.runTertiary : AppColors.accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('Pulse App Updates', style: AppTypography.headlineMd),
+                        const SizedBox(width: 8),
+                        MacStatusBadge(
+                          label: 'v${appState.appVersion}',
+                          color: AppColors.accent,
+                        ),
+                        if (update != null) ...[
+                          const SizedBox(width: 6),
+                          MacStatusBadge(
+                            label: '${update.tagName} Available',
+                            color: AppColors.runTertiary,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      appState.updateStatusMessage ??
+                          'Checks GitHub Releases (faizaanmadhani/pulse) and updates in place without unlinking Garmin or Strava.',
+                      style: AppTypography.bodySm,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (update != null && update.canAutoInstall)
+                MacPushButton(
+                  label: isInstalling
+                      ? 'Installing…'
+                      : 'Install ${update.tagName} & Relaunch',
+                  icon: CupertinoIcons.arrow_down_circle_fill,
+                  isPrimary: true,
+                  isLoading: isInstalling,
+                  onPressed: isInstalling ? null : appState.installAvailableUpdate,
+                )
+              else
+                MacPushButton(
+                  label: isChecking ? 'Checking…' : 'Check for Updates',
+                  icon: CupertinoIcons.refresh,
+                  isLoading: isChecking,
+                  onPressed: isChecking || isInstalling
+                      ? null
+                      : () => appState.checkForUpdates(silent: false),
+                ),
+            ],
+          ),
+          if (isInstalling) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: appState.updateDownloadProgress.clamp(0.0, 1.0),
+                minHeight: 6,
+                backgroundColor: AppColors.surfaceLowest,
+                valueColor: AlwaysStoppedAnimation(AppColors.runTertiary),
+              ),
+            ),
+          ],
+          if (update != null && update.releaseNotes.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceLowest,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.borderDivider),
+              ),
+              child: Text(
+                update.releaseNotes,
+                style: AppTypography.bodySm,
+                maxLines: 5,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+          if (appState.updateError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              appState.updateError!,
+              style: AppTypography.bodySm.copyWith(color: AppColors.error),
+            ),
+          ],
         ],
       ),
     );

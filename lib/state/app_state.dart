@@ -22,6 +22,7 @@ import '../services/local_data_cache.dart';
 import '../services/strava_auth_store.dart';
 import '../services/strava_service.dart';
 import '../services/training_plan_store.dart';
+import '../services/update_service.dart';
 import '../services/url_opener.dart';
 import '../theme/app_colors.dart';
 import '../utils/athlete_context_builder.dart';
@@ -52,6 +53,7 @@ class AppState extends ChangeNotifier {
   final ChatGptService _chatGptService;
   final ChatGptAuthStore _chatGptAuthStore;
   final TrainingPlanStore _trainingPlanStore;
+  final UpdateService _updateService;
 
   int _currentNavIndex = 0;
   String _searchQuery = '';
@@ -96,6 +98,15 @@ class AppState extends ChangeNotifier {
   String? _planError;
   PlannedWorkout? _selectedPlannedWorkout;
 
+  // GitHub Auto-Update state
+  AppUpdateInfo? _availableUpdate;
+  bool _isCheckingForUpdates = false;
+  bool _isInstallingUpdate = false;
+  double _updateDownloadProgress = 0.0;
+  String? _updateStatusMessage;
+  String? _updateError;
+  bool _hasCheckedUpdates = false;
+
   // Real synced Garmin data (empty until user signs in and syncs)
   List<Activity> activities = [];
   List<ConnectedDevice> connectedDevices = [];
@@ -121,6 +132,7 @@ class AppState extends ChangeNotifier {
     ChatGptService? chatGptService,
     ChatGptAuthStore? chatGptAuthStore,
     TrainingPlanStore? trainingPlanStore,
+    UpdateService? updateService,
     bool autoRestoreSession = true,
   })  : _garminService = garminService ?? GarminService(),
         _authStore = authStore ?? const GarminAuthStore(),
@@ -130,7 +142,8 @@ class AppState extends ChangeNotifier {
         _dataCache = dataCache ?? const LocalDataCache(),
         _chatGptService = chatGptService ?? ChatGptService(),
         _chatGptAuthStore = chatGptAuthStore ?? const ChatGptAuthStore(),
-        _trainingPlanStore = trainingPlanStore ?? const TrainingPlanStore() {
+        _trainingPlanStore = trainingPlanStore ?? const TrainingPlanStore(),
+        _updateService = updateService ?? UpdateService() {
     AppColors.isDark = _isDarkMode;
     if (autoRestoreSession) {
       restoreSession();
@@ -158,6 +171,16 @@ class AppState extends ChangeNotifier {
   bool get isSendingCoachMessage => _isSendingCoachMessage;
   bool get isSyncingGarminWorkouts => _isSyncingGarminWorkouts;
   String? get planError => _planError;
+
+  // Auto-update getters
+  String get appVersion => UpdateService.resolveCurrentVersion();
+  AppUpdateInfo? get availableUpdate => _availableUpdate;
+  bool get isCheckingForUpdates => _isCheckingForUpdates;
+  bool get isInstallingUpdate => _isInstallingUpdate;
+  double get updateDownloadProgress => _updateDownloadProgress;
+  String? get updateStatusMessage => _updateStatusMessage;
+  String? get updateError => _updateError;
+  bool get hasCheckedUpdates => _hasCheckedUpdates;
   PlannedWorkout? get selectedPlannedWorkout => _selectedPlannedWorkout;
 
   // Strava getters
@@ -389,7 +412,9 @@ class AppState extends ChangeNotifier {
   /// Attempts to restore previously saved Garmin, Strava, ChatGPT sessions,
   /// active training plan, local disk cache, and race goals for instant startup.
   Future<void> restoreSession() async {
+    await UpdateService.migrateSandboxDataIfNeeded();
     await _loadSavedRaceGoals();
+    unawaited(checkForUpdates(silent: true));
     final storedStrava = await _stravaStore.load();
     if (storedStrava != null) {
       _stravaSession = storedStrava;
@@ -2151,5 +2176,65 @@ class AppState extends ChangeNotifier {
           );
         })
         .toList();
+  }
+
+  /// Checks GitHub Releases for a newer macOS version of Pulse.
+  Future<bool> checkForUpdates({bool silent = false}) async {
+    if (_isCheckingForUpdates || _isInstallingUpdate) return false;
+    _isCheckingForUpdates = true;
+    if (!silent) {
+      _updateError = null;
+      _updateStatusMessage = 'Checking GitHub Releases…';
+    }
+    notifyListeners();
+
+    try {
+      final info = await _updateService.checkForUpdate();
+      _availableUpdate = info;
+      _hasCheckedUpdates = true;
+      _updateError = null;
+      _updateStatusMessage = info != null
+          ? 'Update available: ${info.tagName}'
+          : (silent ? null : 'Pulse v$appVersion is up to date.');
+      return info != null;
+    } catch (e) {
+      if (!silent) {
+        _updateError = e.toString();
+        _updateStatusMessage = null;
+      }
+      return false;
+    } finally {
+      _isCheckingForUpdates = false;
+      notifyListeners();
+    }
+  }
+
+  /// Downloads and installs [_availableUpdate] in-place, preserving all user
+  /// data in Application Support, then relaunches Pulse.
+  Future<void> installAvailableUpdate() async {
+    final info = _availableUpdate;
+    if (info == null || _isInstallingUpdate) return;
+
+    _isInstallingUpdate = true;
+    _updateError = null;
+    _updateDownloadProgress = 0.02;
+    _updateStatusMessage = 'Preparing update ${info.tagName}…';
+    notifyListeners();
+
+    try {
+      await _updateService.downloadAndInstallUpdate(
+        info,
+        onProgress: (progress, status) {
+          _updateDownloadProgress = progress;
+          _updateStatusMessage = status;
+          notifyListeners();
+        },
+      );
+    } catch (e) {
+      _updateError = e.toString();
+      _updateStatusMessage = null;
+      _isInstallingUpdate = false;
+      notifyListeners();
+    }
   }
 }

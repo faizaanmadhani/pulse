@@ -107,6 +107,21 @@ class _TopHudState extends State<TopHud> {
                   : CupertinoIcons.checkmark_circle_fill,
             ),
 
+          if (appState.availableUpdate != null) ...[
+            const SizedBox(width: 8),
+            MacPushButton(
+              label: appState.isInstallingUpdate
+                  ? 'Updating…'
+                  : 'Update ${appState.availableUpdate!.tagName}',
+              icon: CupertinoIcons.arrow_down_circle_fill,
+              isPrimary: true,
+              isLoading: appState.isInstallingUpdate,
+              onPressed: appState.isInstallingUpdate
+                  ? null
+                  : () => appState.setNavIndex(6),
+            ),
+          ],
+
           const Spacer(),
 
           // Native macOS Search Field

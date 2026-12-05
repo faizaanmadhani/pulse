@@ -2208,11 +2208,11 @@ void main() {
           swimCssSecPer100m: 105,
           bikeFtpWatts: 250,
           hrZones: [
-            HrZoneRange(zone: 1, label: 'Recovery', minBpm: 0, maxBpm: 133),
-            HrZoneRange(zone: 2, label: 'Aerobic', minBpm: 134, maxBpm: 149),
-            HrZoneRange(zone: 3, label: 'Tempo', minBpm: 150, maxBpm: 162),
-            HrZoneRange(zone: 4, label: 'Threshold', minBpm: 163, maxBpm: 174),
-            HrZoneRange(zone: 5, label: 'VO2 Max', minBpm: 175, maxBpm: 190),
+            HrZoneRange(zone: 1, label: 'Recovery', lowBpm: 0, highBpm: 133),
+            HrZoneRange(zone: 2, label: 'Aerobic', lowBpm: 134, highBpm: 149),
+            HrZoneRange(zone: 3, label: 'Tempo', lowBpm: 150, highBpm: 162),
+            HrZoneRange(zone: 4, label: 'Threshold', lowBpm: 163, highBpm: 174),
+            HrZoneRange(zone: 5, label: 'VO2 Max', lowBpm: 175, highBpm: 190),
           ],
         ),
       );
@@ -2250,6 +2250,10 @@ void main() {
         raceDistance: '70.3',
         raceDate: '2027-03-14',
         weeklyHoursBudget: 8.0,
+        longRunDay: 'Sunday',
+        longRideDay: 'Saturday',
+        restDay: 'Friday',
+        limiterSport: 'Swim',
       );
 
       final rawWithProse = '''
@@ -2330,6 +2334,10 @@ Let me know if you want any tweaks!
         raceDistance: 'Olympic',
         raceDate: '2027-03-14',
         weeklyHoursBudget: 6.0,
+        longRunDay: 'Sunday',
+        longRideDay: 'Saturday',
+        restDay: 'Friday',
+        limiterSport: 'Run',
       );
 
       expect(
