@@ -452,14 +452,15 @@ List<ZoneBucket> parseGarminTimeInZones(
   for (final item in rawZones) {
     if (item is! Map) continue;
     final zoneNum = (item['zoneNumber'] as num?)?.toInt();
-    if (zoneNum == null || zoneNum < 1 || zoneNum > 5) continue;
-    final idx = zoneNum - 1;
+    final maxZone = isPower ? 7 : 5;
+    if (zoneNum == null || zoneNum < 1 || zoneNum > maxZone) continue;
+    final idx = (isPower && zoneNum > 5) ? 4 : zoneNum - 1;
     final secs = (item['secsInZone'] as num?)?.toDouble() ?? 0.0;
     if (secs.isFinite && secs > 0) {
       secsByZone[idx] += secs;
     }
     final low = (item['zoneLowBoundary'] as num?)?.round();
-    if (low != null && low >= 0) {
+    if (low != null && low >= 0 && (lowByZone[idx] == null || low < lowByZone[idx]!)) {
       lowByZone[idx] = low;
     }
   }

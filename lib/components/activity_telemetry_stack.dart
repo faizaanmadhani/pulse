@@ -167,6 +167,8 @@ class ActivityTelemetryStack extends StatelessWidget {
         .toList();
     if (_validCount(speedValues) >= 2) {
       final speedRange = _percentileRange(speedValues, lowPct: 0.02, highPct: 0.98);
+      final speedMin = math.max(0.2, speedRange.min);
+      final speedMax = math.max(speedRange.max, speedMin + 0.1);
       specs.add(
         _TelemetryStreamSpec(
           title: _isBike ? 'Speed' : 'Pace',
@@ -181,8 +183,8 @@ class ActivityTelemetryStack extends StatelessWidget {
                   ? AppColors.swimPrimary
                   : AppColors.accent,
           values: speedValues,
-          minVal: speedRange.min,
-          maxVal: speedRange.max,
+          minVal: speedMin,
+          maxVal: speedMax,
           formatValue: _formatPaceOrSpeed,
           formatAxisTick: _formatCompactPaceOrSpeed,
           fillOpacity: 0.14,
@@ -468,7 +470,7 @@ class ActivityTelemetryStack extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '${streams.length} streams',
+                      '${streams.length} ${streams.length == 1 ? 'stream' : 'streams'}',
                       style: AppTypography.bodySm.copyWith(color: AppColors.outline),
                     ),
                   ],

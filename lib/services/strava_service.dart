@@ -530,12 +530,14 @@ class StravaService {
   }
 
   String _callbackHtml({required String title, required String body}) {
+    final safeTitle = const HtmlEscape().convert(title);
+    final safeBody = const HtmlEscape().convert(body);
     return '''
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>$title</title>
+  <title>$safeTitle</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
@@ -562,8 +564,8 @@ class StravaService {
 </head>
 <body>
   <div class="card">
-    <h1>$title</h1>
-    <p>$body</p>
+    <h1>$safeTitle</h1>
+    <p>$safeBody</p>
   </div>
 </body>
 </html>

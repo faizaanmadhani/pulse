@@ -199,15 +199,13 @@ class _CalendarViewState extends State<CalendarView> {
   }
 
   Map<String, List<PlannedWorkout>> _groupPlannedWorkoutsByDay() {
-    final plan = widget.appState.activeTrainingPlan;
-    if (plan == null || plan.weeks.isEmpty) return const {};
+    final workouts = widget.appState.allScheduledWorkouts;
+    if (workouts.isEmpty) return const {};
 
     final grouped = <String, List<PlannedWorkout>>{};
-    for (final week in plan.weeks) {
-      for (final w in week.workouts) {
-        if (w.date.trim().isEmpty || w.scheduledDate == null) continue;
-        grouped.putIfAbsent(w.date, () => []).add(w);
-      }
+    for (final w in workouts) {
+      if (w.date.trim().isEmpty || w.scheduledDate == null) continue;
+      grouped.putIfAbsent(w.date, () => []).add(w);
     }
 
     int tierOf(PlannedWorkout w) {
@@ -230,21 +228,23 @@ class _CalendarViewState extends State<CalendarView> {
     return grouped;
   }
 
-  Set<String> _collectMatchedActivityIds(TrainingPlan? plan) {
-    if (plan == null) return const {};
+  Set<String> _collectMatchedActivityIds(List<TrainingPlan> plans) {
+    if (plans.isEmpty) return const {};
     final ids = <String>{};
-    for (final w in plan.allWorkouts) {
-      if (w.status != WorkoutStatus.skipped &&
-          w.matchedActivityId != null &&
-          w.matchedActivityId!.trim().isNotEmpty) {
-        ids.add(w.matchedActivityId!.trim());
-      }
-      final leg = w.brickRunLeg;
-      if (leg != null &&
-          leg.status != WorkoutStatus.skipped &&
-          leg.matchedActivityId != null &&
-          leg.matchedActivityId!.trim().isNotEmpty) {
-        ids.add(leg.matchedActivityId!.trim());
+    for (final plan in plans) {
+      for (final w in plan.allWorkouts) {
+        if (w.status != WorkoutStatus.skipped &&
+            w.matchedActivityId != null &&
+            w.matchedActivityId!.trim().isNotEmpty) {
+          ids.add(w.matchedActivityId!.trim());
+        }
+        final leg = w.brickRunLeg;
+        if (leg != null &&
+            leg.status != WorkoutStatus.skipped &&
+            leg.matchedActivityId != null &&
+            leg.matchedActivityId!.trim().isNotEmpty) {
+          ids.add(leg.matchedActivityId!.trim());
+        }
       }
     }
     return ids;
@@ -477,7 +477,7 @@ class _CalendarViewState extends State<CalendarView> {
     final goalsByDay = _groupGoalsByDay();
     final plannedByDay = _groupPlannedWorkoutsByDay();
     final matchedActivityIds =
-        _collectMatchedActivityIds(widget.appState.activeTrainingPlan);
+        _collectMatchedActivityIds(widget.appState.activeTrainingPlans);
     final activitiesById = <String, Activity>{
       for (final a in widget.appState.activities) a.id: a,
     };
@@ -793,25 +793,45 @@ class _CalendarViewState extends State<CalendarView> {
     final extraGoals = goals.length > 1 ? goals.length - 1 : 0;
     final overflowCount = (totalItems - visibleCount) + extraGoals;
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        key: ValueKey('calendar_month_cell_$dateKey'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _drillIntoDay(date),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 112),
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: isToday
-                ? AppColors.accent.withOpacity(AppColors.isDark ? 0.10 : 0.05)
-                : (inMonth ? AppColors.surfaceLowest : AppColors.surfaceLow.withOpacity(0.5)),
-            border: Border(
-              right: isLastCol ? BorderSide.none : BorderSide(color: AppColors.borderDivider),
-              bottom: isLastRow ? BorderSide.none : BorderSide(color: AppColors.borderDivider),
-            ),
-          ),
-          child: Column(
+    return DragTarget<PlannedWorkout>(
+      onWillAcceptWithDetails: (details) =>
+          details.data.date != PlannedWorkout.formatLocalDate(date),
+      onAcceptWithDetails: (details) =>
+          widget.appState.reschedulePlannedWorkout(details.data.id, date),
+      builder: (context, candidateData, rejectedData) {
+        final isDropTarget = candidateData.isNotEmpty;
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: ValueKey('calendar_month_cell_$dateKey'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _drillIntoDay(date),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 112),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: isDropTarget
+                    ? AppColors.accent.withOpacity(AppColors.isDark ? 0.18 : 0.10)
+                    : isToday
+                        ? AppColors.accent.withOpacity(AppColors.isDark ? 0.10 : 0.05)
+                        : (inMonth
+                            ? AppColors.surfaceLowest
+                            : AppColors.surfaceLow.withOpacity(0.5)),
+                border: Border(
+                  right: isLastCol
+                      ? BorderSide.none
+                      : BorderSide(color: AppColors.borderDivider),
+                  bottom: isLastRow
+                      ? BorderSide.none
+                      : BorderSide(color: AppColors.borderDivider),
+                ),
+              ),
+              foregroundDecoration: isDropTarget
+                  ? BoxDecoration(
+                      border: Border.all(color: AppColors.accent, width: 1.5),
+                    )
+                  : null,
+              child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -893,6 +913,8 @@ class _CalendarViewState extends State<CalendarView> {
           ),
         ),
       ),
+        );
+      },
     );
   }
 
@@ -1035,30 +1057,51 @@ class _CalendarViewState extends State<CalendarView> {
       ),
     );
 
+    final pillVisual = isScheduled
+        ? CustomPaint(
+            foregroundPainter: _DashedRRectPainter(
+              color: sportColor.withOpacity(0.75),
+              strokeWidth: 1.0,
+              borderRadius: 4.5,
+              dashLength: 3.5,
+              gapLength: 2.5,
+            ),
+            child: pillBody,
+          )
+        : pillBody;
+
+    final pill = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: ValueKey('calendar_planned_${w.id}'),
+          onTap: () => widget.appState.selectPlannedWorkout(w),
+          borderRadius: BorderRadius.circular(4.5),
+          child: pillVisual,
+        ),
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 3),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            key: ValueKey('calendar_planned_${w.id}'),
-            onTap: () => widget.appState.selectPlannedWorkout(w),
-            borderRadius: BorderRadius.circular(4.5),
-            child: isScheduled
-                ? CustomPaint(
-                    foregroundPainter: _DashedRRectPainter(
-                      color: sportColor.withOpacity(0.75),
-                      strokeWidth: 1.0,
-                      borderRadius: 4.5,
-                      dashLength: 3.5,
-                      gapLength: 2.5,
-                    ),
-                    child: pillBody,
-                  )
-                : pillBody,
+      child: Draggable<PlannedWorkout>(
+        data: w,
+        feedback: Material(
+          elevation: 6,
+          borderRadius: BorderRadius.circular(4.5),
+          color: AppColors.surfaceLowest,
+          shadowColor: Colors.black.withOpacity(0.28),
+          child: SizedBox(
+            width: 140,
+            child: pillVisual,
           ),
         ),
+        childWhenDragging: Opacity(
+          opacity: 0.35,
+          child: pill,
+        ),
+        child: pill,
       ),
     );
   }
@@ -1205,20 +1248,33 @@ class _CalendarViewState extends State<CalendarView> {
             );
 
             return Expanded(
-              child: Container(
-                key: ValueKey('calendar_week_day_$dateKey'),
-                margin: EdgeInsets.only(right: i < 6 ? 8 : 0),
-                padding: const EdgeInsets.all(8),
-                constraints: const BoxConstraints(minHeight: 220),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceLowest,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isToday ? AppColors.accent.withOpacity(0.6) : AppColors.borderDivider,
-                    width: isToday ? 1.5 : 1,
-                  ),
-                ),
-                child: Column(
+              child: DragTarget<PlannedWorkout>(
+                onWillAcceptWithDetails: (details) =>
+                    details.data.date != PlannedWorkout.formatLocalDate(dayDate),
+                onAcceptWithDetails: (details) =>
+                    widget.appState.reschedulePlannedWorkout(details.data.id, dayDate),
+                builder: (context, candidateData, rejectedData) {
+                  final isDropTarget = candidateData.isNotEmpty;
+                  return Container(
+                    key: ValueKey('calendar_week_day_$dateKey'),
+                    margin: EdgeInsets.only(right: i < 6 ? 8 : 0),
+                    padding: const EdgeInsets.all(8),
+                    constraints: const BoxConstraints(minHeight: 220),
+                    decoration: BoxDecoration(
+                      color: isDropTarget
+                          ? AppColors.accent.withOpacity(AppColors.isDark ? 0.18 : 0.08)
+                          : AppColors.surfaceLowest,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: isDropTarget
+                            ? AppColors.accent
+                            : (isToday
+                                ? AppColors.accent.withOpacity(0.6)
+                                : AppColors.borderDivider),
+                        width: (isDropTarget || isToday) ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // Clickable day header -> drills into Day View
@@ -1322,6 +1378,8 @@ class _CalendarViewState extends State<CalendarView> {
                     ],
                   ],
                 ),
+              );
+                },
               ),
             );
           }),
@@ -1490,27 +1548,48 @@ class _CalendarViewState extends State<CalendarView> {
       ),
     );
 
+    final cardVisual = isScheduled
+        ? CustomPaint(
+            foregroundPainter: _DashedRRectPainter(
+              color: sportColor.withOpacity(0.75),
+              strokeWidth: 1.2,
+              borderRadius: 7.0,
+              dashLength: 4.5,
+              gapLength: 3.0,
+            ),
+            child: cardContent,
+          )
+        : cardContent;
+
+    final card = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: ValueKey('calendar_planned_${w.id}'),
+        onTap: () => widget.appState.selectPlannedWorkout(w),
+        borderRadius: BorderRadius.circular(7),
+        child: cardVisual,
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: ValueKey('calendar_planned_${w.id}'),
-          onTap: () => widget.appState.selectPlannedWorkout(w),
+      child: Draggable<PlannedWorkout>(
+        data: w,
+        feedback: Material(
+          elevation: 8,
           borderRadius: BorderRadius.circular(7),
-          child: isScheduled
-              ? CustomPaint(
-                  foregroundPainter: _DashedRRectPainter(
-                    color: sportColor.withOpacity(0.75),
-                    strokeWidth: 1.2,
-                    borderRadius: 7.0,
-                    dashLength: 4.5,
-                    gapLength: 3.0,
-                  ),
-                  child: cardContent,
-                )
-              : cardContent,
+          color: AppColors.surfaceLowest,
+          shadowColor: Colors.black.withOpacity(0.28),
+          child: SizedBox(
+            width: 155,
+            child: cardVisual,
+          ),
         ),
+        childWhenDragging: Opacity(
+          opacity: 0.35,
+          child: card,
+        ),
+        child: card,
       ),
     );
   }

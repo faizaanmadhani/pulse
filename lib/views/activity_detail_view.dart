@@ -36,6 +36,14 @@ class ActivityDetailView extends StatefulWidget {
 class _ActivityDetailViewState extends State<ActivityDetailView> {
   int? _hoveredRouteIndex;
 
+  @override
+  void didUpdateWidget(covariant ActivityDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.activity.id != oldWidget.activity.id) {
+      _hoveredRouteIndex = null;
+    }
+  }
+
   Activity get activity => widget.activity;
   AppState get appState => widget.appState;
 
@@ -131,7 +139,7 @@ class _ActivityDetailViewState extends State<ActivityDetailView> {
                       if (strava.commentCount > 0) ...[
                         const SizedBox(width: 6),
                         MacStatusBadge(
-                          label: '${strava.commentCount} comments',
+                          label: '${strava.commentCount} ${strava.commentCount == 1 ? 'comment' : 'comments'}',
                           color: AppColors.accent,
                           icon: CupertinoIcons.chat_bubble_fill,
                         ),
@@ -541,7 +549,10 @@ class _ActivityDetailViewState extends State<ActivityDetailView> {
                   child: CupertinoActivityIndicator(radius: 7),
                 )
               else
-                Text('${splits.length} laps', style: AppTypography.bodySm),
+                Text(
+                  '${splits.length} ${splits.length == 1 ? 'lap' : 'laps'}',
+                  style: AppTypography.bodySm,
+                ),
             ],
           ),
           const SizedBox(height: 12),

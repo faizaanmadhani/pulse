@@ -4,7 +4,6 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../state/app_state.dart';
 import '../models/device_status.dart';
-import '../components/chatgpt_connect_dialog.dart';
 import '../components/garmin_sign_in_dialog.dart';
 import '../components/gear_tracker_card.dart';
 import '../components/strava_connect_dialog.dart';
@@ -32,8 +31,8 @@ class DeviceSyncView extends StatelessWidget {
 
           const SizedBox(height: 16),
 
-          // ChatGPT Account & AI Coach Card
-          _buildChatGptAccountCard(context),
+          // AI Coach Skill Card (Any AI + Slack MCP)
+          _buildAiCoachSkillCard(),
 
           const SizedBox(height: 16),
 
@@ -273,13 +272,8 @@ class DeviceSyncView extends StatelessWidget {
     );
   }
 
-  Widget _buildChatGptAccountCard(BuildContext context) {
-    const chatGptTeal = ChatGptConnectDialog.chatGptTeal;
-    final session = appState.chatGptSession;
-    final isConnected = appState.isChatGptConnected;
-    final displayName = session?.userName?.trim();
-    final email = session?.userEmail?.trim();
-    final tier = session?.planTier?.trim();
+  Widget _buildAiCoachSkillCard() {
+    const coachTeal = Color(0xFF10A37F);
 
     return MacCard(
       child: Row(
@@ -289,16 +283,14 @@ class DeviceSyncView extends StatelessWidget {
             height: 48,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: isConnected
-                  ? chatGptTeal.withOpacity(0.14)
-                  : AppColors.surfaceLow,
+              color: coachTeal.withOpacity(0.14),
               borderRadius: BorderRadius.circular(8),
             ),
-            child: Center(
+            child: const Center(
               child: Icon(
                 CupertinoIcons.sparkles,
                 size: 24,
-                color: isConnected ? chatGptTeal : AppColors.outline,
+                color: coachTeal,
               ),
             ),
           ),
@@ -311,62 +303,33 @@ class DeviceSyncView extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        isConnected
-                            ? (displayName != null && displayName.isNotEmpty
-                                ? 'ChatGPT • $displayName'
-                                : 'ChatGPT Coach')
-                            : 'ChatGPT Coach',
+                        'AI Coach Skill (Any AI + Slack MCP)',
                         style: AppTypography.headlineMd,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    MacStatusBadge(
-                      label: isConnected ? 'Connected' : 'Not Connected',
-                      color: isConnected ? chatGptTeal : AppColors.outline,
+                    const MacStatusBadge(
+                      label: 'Skill Ready',
+                      color: coachTeal,
                     ),
-                    if (isConnected && tier != null && tier.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      MacStatusBadge(
-                        label: tier.toUpperCase(),
-                        color: AppColors.accent,
-                      ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  isConnected
-                      ? '${email != null && email.isNotEmpty ? '$email • ' : ''}OAuth Client ID: ${session!.clientId}'
-                      : 'Sign in with ChatGPT (OAuth 2.0 + PKCE) to generate and adapt personalized triathlon training plans. Client ID required on connect.',
+                  'Copy the Pulse Coach Skill into your preferred AI assistant to build personalized plans (auto-detecting Slack MCP mileage logs when available), then paste the exported JSON into Training Plan.',
                   style: AppTypography.bodySm,
                 ),
-                if (appState.chatGptError != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    appState.chatGptError!,
-                    style: AppTypography.bodySm.copyWith(color: AppColors.error),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
               ],
             ),
           ),
           const SizedBox(width: 12),
-          if (isConnected)
-            MacPushButton(
-              label: 'Disconnect',
-              isDestructive: true,
-              onPressed: () => appState.disconnectChatGpt(),
-            )
-          else
-            MacPushButton(
-              label: 'Connect ChatGPT',
-              icon: CupertinoIcons.sparkles,
-              isPrimary: true,
-              onPressed: () => showChatGptConnectDialog(context, appState),
-            ),
+          MacPushButton(
+            label: 'Open Training Plan',
+            icon: CupertinoIcons.sparkles,
+            isPrimary: true,
+            onPressed: () => appState.setNavIndex(2),
+          ),
         ],
       ),
     );

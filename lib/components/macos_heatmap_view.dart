@@ -312,7 +312,7 @@ class _MacosHeatmapViewState extends State<MacosHeatmapView> {
     final speeds = <double>[];
     for (final a in acts) {
       for (final pt in a.routePoints) {
-        if (pt.speedMps != null && pt.speedMps! > 0.2) {
+        if (pt.speedMps != null && pt.speedMps!.isFinite && pt.speedMps! > 0.2) {
           speeds.add(pt.speedMps!);
         }
       }
@@ -376,8 +376,10 @@ class _MacosHeatmapViewState extends State<MacosHeatmapView> {
         for (int i = 0; i < validPts.length - 1; i++) {
           final p1 = validPts[i];
           final p2 = validPts[i + 1];
-          final segSpeed = p2.speedMps ?? p1.speedMps ?? minS;
-          final t = ((segSpeed - minS) / spanS).clamp(0.0, 1.0);
+          final segSpeed = (p2.speedMps != null && p2.speedMps!.isFinite)
+              ? p2.speedMps!
+              : (p1.speedMps != null && p1.speedMps!.isFinite ? p1.speedMps! : minS);
+          final t = segSpeed.isFinite ? ((segSpeed - minS) / spanS).clamp(0.0, 1.0) : 0.0;
           final segColor = _paceHeatColor(t);
           final segCoords = [LatLng(p1.lat, p1.lon), LatLng(p2.lat, p2.lon)];
 
@@ -632,7 +634,11 @@ class _MacosHeatmapViewState extends State<MacosHeatmapView> {
   Widget build(BuildContext context) {
     final isDark = AppColors.isDark;
     final gpsActivities = _filteredGpsActivities;
-    final polylineCount = gpsActivities.where((a) => a.routePoints.length >= 2).length;
+    final polylineCount = gpsActivities
+        .where(
+          (a) => a.routePoints.where((pt) => _isValidCoord(pt.lat, pt.lon)).length >= 2,
+        )
+        .length;
     final totalKm = gpsActivities.fold<double>(0, (sum, a) => sum + a.distanceKm);
     final totalElevM = gpsActivities.fold<double>(0, (sum, a) => sum + a.elevationGainM);
 
@@ -906,14 +912,17 @@ class _MacosHeatmapViewState extends State<MacosHeatmapView> {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(
-                                widget.colorByPace
-                                    ? '$distText$elevText'
-                                    : '${gpsActivities.length} GPS sessions'
-                                        '${polylineCount > 0 ? ' ($polylineCount tracks)' : ''}'
-                                        ' • $distText$elevText',
-                                style: AppTypography.telemetrySm.copyWith(
-                                  color: AppColors.onSurfaceVariant,
+                              Flexible(
+                                child: Text(
+                                  widget.colorByPace
+                                      ? '$distText$elevText'
+                                      : '${gpsActivities.length} ${gpsActivities.length == 1 ? 'GPS session' : 'GPS sessions'}'
+                                          '${polylineCount > 0 ? ' ($polylineCount ${polylineCount == 1 ? 'track' : 'tracks'})' : ''}'
+                                          ' • $distText$elevText',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTypography.telemetrySm.copyWith(
+                                    color: AppColors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
                               if (activeBounds != null) ...[

@@ -5,12 +5,21 @@ import '../models/training_plan.dart';
 
 class TrainingPlanSnapshot {
   final TrainingPlan? plan;
+  final List<TrainingPlan> plans;
   final List<CoachMessage> messages;
 
-  const TrainingPlanSnapshot({
-    this.plan,
+  TrainingPlanSnapshot({
+    TrainingPlan? plan,
+    List<TrainingPlan>? plans,
     this.messages = const [],
-  });
+  })  : plans = List.unmodifiable(
+          plans ??
+              (plan != null
+                  ? <TrainingPlan>[plan]
+                  : const <TrainingPlan>[]),
+        ),
+        plan = plan ??
+            (plans != null && plans.isNotEmpty ? plans.first : null);
 }
 
 class TrainingPlanStore {
@@ -62,6 +71,29 @@ class TrainingPlanStore {
     TrainingPlan? plan, [
     List<CoachMessage> messages = const [],
   ]) {
+    return _writePlans(
+      plan != null ? <TrainingPlan>[plan] : const <TrainingPlan>[],
+      messages,
+    );
+  }
+
+  /// Atomically writes multiple stacked [plans] and [messages] to disk.
+  /// Delegates to [save] when zero or one plan is present so test doubles
+  /// that only override [save] continue to work seamlessly.
+  Future<void> savePlans(
+    List<TrainingPlan> plans, [
+    List<CoachMessage> messages = const [],
+  ]) {
+    if (plans.length <= 1) {
+      return save(plans.isEmpty ? null : plans.first, messages);
+    }
+    return _writePlans(plans, messages);
+  }
+
+  Future<void> _writePlans(
+    List<TrainingPlan> plans,
+    List<CoachMessage> messages,
+  ) {
     final file = _getPlanFile();
     return _withPathLock(_lockKey(file), () async {
       await file.parent.create(recursive: true);
@@ -69,7 +101,8 @@ class TrainingPlanStore {
       final payload = <String, dynamic>{
         'schemaVersion': schemaVersion,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
-        'plan': plan?.toJson(),
+        'plan': plans.isNotEmpty ? plans.first.toJson() : null,
+        'plans': plans.map((p) => p.toJson()).toList(),
         'messages': messages.map((m) => m.toJson()).toList(),
       };
       final encoded = jsonEncode(payload);
@@ -122,18 +155,37 @@ class TrainingPlanStore {
 
         final hasExpectedKey = decoded.containsKey('schemaVersion') ||
             decoded.containsKey('plan') ||
+            decoded.containsKey('plans') ||
             decoded.containsKey('messages');
         if (!hasExpectedKey) return null;
 
         final rawPlan = decoded['plan'];
         if (rawPlan != null && rawPlan is! Map) return null;
 
+        final rawPlans = decoded['plans'];
+        if (rawPlans != null && rawPlans is! List) return null;
+
         final rawMessages = decoded['messages'];
         if (rawMessages != null && rawMessages is! List) return null;
 
-        final TrainingPlan? plan = rawPlan is Map
-            ? TrainingPlan.fromJson(Map<String, dynamic>.from(rawPlan))
-            : null;
+        final plans = <TrainingPlan>[];
+        if (rawPlans is List) {
+          for (final item in rawPlans) {
+            if (item is Map<String, dynamic>) {
+              plans.add(TrainingPlan.fromJson(item));
+            } else if (item is Map) {
+              plans.add(
+                TrainingPlan.fromJson(Map<String, dynamic>.from(item)),
+              );
+            } else {
+              return null;
+            }
+          }
+        } else if (rawPlan is Map) {
+          plans.add(
+            TrainingPlan.fromJson(Map<String, dynamic>.from(rawPlan)),
+          );
+        }
 
         final messages = <CoachMessage>[];
         if (rawMessages is List) {
@@ -151,7 +203,7 @@ class TrainingPlanStore {
         }
 
         return TrainingPlanSnapshot(
-          plan: plan,
+          plans: plans,
           messages: messages,
         );
       } catch (_) {

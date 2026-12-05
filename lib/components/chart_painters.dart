@@ -11,22 +11,29 @@ class AcwrSparklinePainter extends CustomPainter {
   final Color? lineColor;
   final bool showZones;
   final int? hoveredIndex;
+  final bool isDark;
 
   AcwrSparklinePainter({
     required this.values,
     this.lineColor,
     this.showZones = false,
     this.hoveredIndex,
+    this.isDark = false,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (values.length < 2) return;
+    if (values.length < 2 || size.height <= 0 || size.width <= 0) return;
 
     final color = lineColor ?? AppColors.accent;
-    final double minVal = values.reduce(math.min) * 0.9;
-    final double maxVal = math.max(values.reduce(math.max) * 1.1, minVal + 0.1);
+    final double rawMin = values.reduce(math.min);
+    final double rawMax = values.reduce(math.max);
+    final double span = math.max(0.1, rawMax - rawMin);
+    final double minVal = rawMin - span * 0.1;
+    final double maxVal = rawMax + span * 0.1;
     final double dx = size.width / (values.length - 1);
+    final double lowerY = math.min(2.0, size.height / 2);
+    final double upperY = math.max(lowerY, size.height - 2.0);
 
     final Path path = Path();
     final Path fillPath = Path();
@@ -34,7 +41,7 @@ class AcwrSparklinePainter extends CustomPainter {
 
     for (int i = 0; i < values.length; i++) {
       final normalized = (values[i] - minVal) / (maxVal - minVal);
-      final y = size.height - (normalized * size.height).clamp(2.0, size.height - 2.0);
+      final y = size.height - (normalized * size.height).clamp(lowerY, upperY);
       final x = i * dx;
       points.add(Offset(x, y));
       if (i == 0) {
@@ -97,7 +104,8 @@ class AcwrSparklinePainter extends CustomPainter {
   bool shouldRepaint(covariant AcwrSparklinePainter oldDelegate) =>
       oldDelegate.values != values ||
       oldDelegate.hoveredIndex != hoveredIndex ||
-      oldDelegate.lineColor != lineColor;
+      oldDelegate.lineColor != lineColor ||
+      oldDelegate.isDark != isDark;
 }
 
 /// Interactive hoverable wrapper for the 14-day ACWR sparkline.
@@ -151,6 +159,7 @@ class _InteractiveAcwrSparklineState extends State<InteractiveAcwrSparkline> {
                     values: widget.values,
                     lineColor: widget.lineColor,
                     hoveredIndex: idx,
+                    isDark: AppColors.isDark,
                   ),
                 ),
               ),
@@ -209,7 +218,11 @@ class PmcChartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (ctlValues.length < 2 || atlValues.length < 2 || tsbValues.length < 2) {
+    final int count = math.min(
+      ctlValues.length,
+      math.min(atlValues.length, tsbValues.length),
+    );
+    if (count < 2 || size.height <= 0 || size.width <= 0) {
       return;
     }
 
@@ -224,8 +237,8 @@ class PmcChartPainter extends CustomPainter {
 
     // Left Y-axis scale: Fitness (CTL) & Fatigue (ATL) from 0 to max * 1.1
     final loadMaxRaw = math.max(
-      ctlValues.reduce(math.max),
-      atlValues.reduce(math.max),
+      ctlValues.take(count).reduce(math.max),
+      atlValues.take(count).reduce(math.max),
     );
     const double leftMin = 0.0;
     final double leftMax = math.max(10.0, loadMaxRaw * 1.1);
@@ -235,8 +248,8 @@ class PmcChartPainter extends CustomPainter {
         size.height - ((v - leftMin) / leftRange) * size.height;
 
     // Right Y-axis scale: Form (TSB) symmetric around 0 so 0 baseline sits cleanly in the middle
-    final tsbMinRaw = math.min(0.0, tsbValues.reduce(math.min));
-    final tsbMaxRaw = math.max(0.0, tsbValues.reduce(math.max));
+    final tsbMinRaw = math.min(0.0, tsbValues.take(count).reduce(math.min));
+    final tsbMaxRaw = math.max(0.0, tsbValues.take(count).reduce(math.max));
     final tsbAbsMax = math.max(
       10.0,
       math.max(tsbMinRaw.abs(), tsbMaxRaw.abs()) * 1.15,
@@ -248,7 +261,7 @@ class PmcChartPainter extends CustomPainter {
     double yForTsb(double v) =>
         size.height - ((v - tsbMin) / tsbRange) * size.height;
 
-    final dx = size.width / (ctlValues.length - 1);
+    final dx = size.width / (count - 1);
 
     // Subtle dashed 0 Form (TSB) baseline
     final zeroY = yForTsb(0);
@@ -269,7 +282,7 @@ class PmcChartPainter extends CustomPainter {
 
     // TSB area fill anchored to 0 Form baseline
     final tsbFill = Path()..moveTo(0, zeroY);
-    for (int i = 0; i < tsbValues.length; i++) {
+    for (int i = 0; i < count; i++) {
       tsbFill.lineTo(i * dx, yForTsb(tsbValues[i]));
     }
     tsbFill.lineTo(size.width, zeroY);
@@ -287,7 +300,7 @@ class PmcChartPainter extends CustomPainter {
     ) {
       final path = Path();
       final useLinear = dx < 3.0;
-      for (int i = 0; i < data.length; i++) {
+      for (int i = 0; i < count; i++) {
         final x = i * dx;
         final y = yFor(data[i]);
         if (i == 0) {
@@ -335,7 +348,7 @@ class PmcChartPainter extends CustomPainter {
       )..layout();
       final dy = alignBottom ? (y - tp.height - 2) : (y + 2);
       final x = alignRight ? (size.width - tp.width - 4) : 4.0;
-      tp.paint(canvas, Offset(x, dy.clamp(0.0, size.height - tp.height)));
+      tp.paint(canvas, Offset(x, dy.clamp(0.0, math.max(0.0, size.height - tp.height))));
     }
 
     // Left Y-axis tick labels (CTL / ATL)
@@ -371,7 +384,7 @@ class PmcChartPainter extends CustomPainter {
     );
 
     // Interactive crosshair + snapped data dots
-    if (hoveredIndex != null && hoveredIndex! >= 0 && hoveredIndex! < ctlValues.length) {
+    if (hoveredIndex != null && hoveredIndex! >= 0 && hoveredIndex! < count) {
       final i = hoveredIndex!;
       final x = i * dx;
       canvas.drawLine(
@@ -442,9 +455,15 @@ class _InteractivePmcChartState extends State<InteractivePmcChart> {
           final hoverX = idx != null ? (idx / (widget.points.length - 1)) * w : 0.0;
           const tooltipWidth = 176.0;
           final showLeft = hoverX > w - tooltipWidth - 18;
-          final tooltipLeft = showLeft
-              ? math.max(8.0, hoverX - tooltipWidth - 12)
-              : math.min(w - tooltipWidth - 8, hoverX + 12);
+          final rawTooltipLeft = showLeft
+              ? hoverX - tooltipWidth - 12
+              : hoverX + 12;
+          final tooltipLeft = rawTooltipLeft
+              .clamp(4.0, math.max(4.0, w - tooltipWidth - 4.0))
+              .toDouble();
+          final hoveredTsb = hoveredPoint != null
+              ? (hoveredPoint.tsb.abs() < 0.05 ? 0.0 : hoveredPoint.tsb)
+              : 0.0;
 
           return MouseRegion(
             cursor: SystemMouseCursors.precise,
@@ -508,7 +527,7 @@ class _InteractivePmcChartState extends State<InteractivePmcChart> {
                             const SizedBox(height: 3),
                             _tooltipRow(
                               'Form (TSB)',
-                              '${hoveredPoint.tsb >= 0 ? '+' : ''}${hoveredPoint.tsb.toStringAsFixed(1)}',
+                              '${hoveredTsb >= 0 ? '+' : ''}${hoveredTsb.toStringAsFixed(1)}',
                               AppColors.runTertiary,
                             ),
                             if (hoveredPoint.dailyTss > 0) ...[
@@ -563,16 +582,18 @@ class DailyBarChartPainter extends CustomPainter {
   final List<double> values;
   final Color barColor;
   final int? hoveredIndex;
+  final bool isDark;
 
   DailyBarChartPainter({
     required this.values,
     required this.barColor,
     this.hoveredIndex,
+    this.isDark = false,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (values.isEmpty) return;
+    if (values.isEmpty || size.height <= 0 || size.width <= 0) return;
 
     final gridPaint = Paint()
       ..color = AppColors.borderDivider
@@ -586,10 +607,12 @@ class DailyBarChartPainter extends CustomPainter {
     final maxVal = math.max(1.0, values.reduce(math.max));
     final slotWidth = size.width / values.length;
     final barWidth = math.min(26.0, slotWidth * 0.56);
+    final maxBarH = math.max(0.0, size.height - 8);
 
     for (int i = 0; i < values.length; i++) {
       final v = values[i];
-      final h = ((v / maxVal) * (size.height - 8)).clamp(v > 0 ? 4.0 : 2.0, size.height - 8);
+      final minBarH = math.min(v > 0 ? 4.0 : 2.0, maxBarH);
+      final h = ((v / maxVal) * maxBarH).clamp(minBarH, maxBarH);
       final left = i * slotWidth + (slotWidth - barWidth) / 2;
       final top = size.height - h;
       final isHovered = hoveredIndex == i;
@@ -618,7 +641,8 @@ class DailyBarChartPainter extends CustomPainter {
   bool shouldRepaint(covariant DailyBarChartPainter oldDelegate) =>
       oldDelegate.values != values ||
       oldDelegate.hoveredIndex != hoveredIndex ||
-      oldDelegate.barColor != barColor;
+      oldDelegate.barColor != barColor ||
+      oldDelegate.isDark != isDark;
 }
 
 /// Interactive hoverable daily bar chart with macOS floating date & distance tooltip.
@@ -665,7 +689,8 @@ class _InteractiveDailyBarChartState extends State<InteractiveDailyBarChart> {
           return MouseRegion(
             cursor: SystemMouseCursors.precise,
             onHover: (event) {
-              final next = (event.localPosition.dx / math.max(1.0, slotW))
+              final next = ((event.localPosition.dx / math.max(1.0, w)) *
+                      widget.values.length)
                   .floor()
                   .clamp(0, widget.values.length - 1);
               if (next != _hoveredIndex) {
@@ -683,6 +708,7 @@ class _InteractiveDailyBarChartState extends State<InteractiveDailyBarChart> {
                       values: widget.values,
                       barColor: widget.barColor,
                       hoveredIndex: idx,
+                      isDark: AppColors.isDark,
                     ),
                   ),
                 ),

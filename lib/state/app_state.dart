@@ -90,12 +90,14 @@ class AppState extends ChangeNotifier {
   _PendingChatGptAuth? _pendingChatGptAuth;
   String? _activeLoopbackRedirectUri;
 
-  TrainingPlan? _activeTrainingPlan;
+  List<TrainingPlan> _trainingPlans = [];
+  String? _selectedPlanId;
   List<CoachMessage> _coachMessages = [];
   bool _isGeneratingPlan = false;
   bool _isSendingCoachMessage = false;
   bool _isSyncingGarminWorkouts = false;
   String? _planError;
+  String? _garminSyncStatus;
   PlannedWorkout? _selectedPlannedWorkout;
 
   // GitHub Auto-Update state
@@ -106,6 +108,7 @@ class AppState extends ChangeNotifier {
   String? _updateStatusMessage;
   String? _updateError;
   bool _hasCheckedUpdates = false;
+  final bool _autoCheckUpdates;
 
   // Real synced Garmin data (empty until user signs in and syncs)
   List<Activity> activities = [];
@@ -143,7 +146,8 @@ class AppState extends ChangeNotifier {
         _chatGptService = chatGptService ?? ChatGptService(),
         _chatGptAuthStore = chatGptAuthStore ?? const ChatGptAuthStore(),
         _trainingPlanStore = trainingPlanStore ?? const TrainingPlanStore(),
-        _updateService = updateService ?? UpdateService() {
+        _updateService = updateService ?? UpdateService(),
+        _autoCheckUpdates = autoRestoreSession {
     AppColors.isDark = _isDarkMode;
     if (autoRestoreSession) {
       restoreSession();
@@ -165,12 +169,32 @@ class AppState extends ChangeNotifier {
   bool get isChatGptConnected => _chatGptSession != null;
   bool get isAuthenticatingChatGpt => _isAuthenticatingChatGpt;
   String? get chatGptError => _chatGptError;
-  TrainingPlan? get activeTrainingPlan => _activeTrainingPlan;
+  List<TrainingPlan> get activeTrainingPlans => List.unmodifiable(_trainingPlans);
+
+  TrainingPlan? get activeTrainingPlan {
+    if (_trainingPlans.isEmpty) return null;
+    if (_selectedPlanId != null) {
+      for (final plan in _trainingPlans) {
+        if (plan.id == _selectedPlanId) return plan;
+      }
+    }
+    return _trainingPlans.first;
+  }
+
+  List<PlannedWorkout> get allScheduledWorkouts {
+    final all = <PlannedWorkout>[
+      for (final plan in _trainingPlans) ...plan.allWorkouts,
+    ];
+    all.sort((a, b) => a.date.compareTo(b.date));
+    return List.unmodifiable(all);
+  }
   List<CoachMessage> get coachMessages => List.unmodifiable(_coachMessages);
   bool get isGeneratingPlan => _isGeneratingPlan;
   bool get isSendingCoachMessage => _isSendingCoachMessage;
   bool get isSyncingGarminWorkouts => _isSyncingGarminWorkouts;
   String? get planError => _planError;
+  String? get garminSyncStatus => _garminSyncStatus;
+  PlannedWorkout? get selectedPlannedWorkout => _selectedPlannedWorkout;
 
   // Auto-update getters
   String get appVersion => UpdateService.resolveCurrentVersion();
@@ -181,7 +205,6 @@ class AppState extends ChangeNotifier {
   String? get updateStatusMessage => _updateStatusMessage;
   String? get updateError => _updateError;
   bool get hasCheckedUpdates => _hasCheckedUpdates;
-  PlannedWorkout? get selectedPlannedWorkout => _selectedPlannedWorkout;
 
   // Strava getters
   bool get isStravaConnected => _stravaSession != null;
@@ -353,6 +376,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void selectActivePlan(String planId) {
+    if (!_trainingPlans.any((p) => p.id == planId)) return;
+    if (_selectedPlanId == planId) return;
+    _selectedPlanId = planId;
+    notifyListeners();
+  }
+
   void selectPlannedWorkout(PlannedWorkout? workout) {
     _selectedPlannedWorkout = workout;
     if (workout != null) {
@@ -368,17 +398,20 @@ class AppState extends ChangeNotifier {
 
   void clearPlanError() {
     _planError = null;
+    _garminSyncStatus = null;
     notifyListeners();
   }
 
   void setUnitSystem(UnitSystem system) {
     if (_unitSystem == system) return;
     _unitSystem = system;
+    _rebuildWeeklyScheduleFromActivities();
     notifyListeners();
   }
 
   void toggleUnitSystem() {
     _unitSystem = _unitSystem == UnitSystem.metric ? UnitSystem.imperial : UnitSystem.metric;
+    _rebuildWeeklyScheduleFromActivities();
     notifyListeners();
   }
 
@@ -412,9 +445,11 @@ class AppState extends ChangeNotifier {
   /// Attempts to restore previously saved Garmin, Strava, ChatGPT sessions,
   /// active training plan, local disk cache, and race goals for instant startup.
   Future<void> restoreSession() async {
-    await UpdateService.migrateSandboxDataIfNeeded();
+    if (_autoCheckUpdates) {
+      await UpdateService.migrateSandboxDataIfNeeded();
+      unawaited(checkForUpdates(silent: true));
+    }
     await _loadSavedRaceGoals();
-    unawaited(checkForUpdates(silent: true));
     final storedStrava = await _stravaStore.load();
     if (storedStrava != null) {
       _stravaSession = storedStrava;
@@ -425,7 +460,9 @@ class AppState extends ChangeNotifier {
     }
     final storedPlanSnapshot = await _trainingPlanStore.load();
     if (storedPlanSnapshot != null) {
-      _activeTrainingPlan = storedPlanSnapshot.plan;
+      _trainingPlans = List<TrainingPlan>.from(storedPlanSnapshot.plans);
+      _selectedPlanId =
+          _trainingPlans.isNotEmpty ? _trainingPlans.first.id : null;
       _coachMessages = List<CoachMessage>.from(storedPlanSnapshot.messages);
     }
     final stored = await _authStore.load();
@@ -445,12 +482,23 @@ class AppState extends ChangeNotifier {
     if (cached != null && cached.activities.isNotEmpty) {
       activities = cached.activities;
       connectedDevices = cached.connectedDevices;
-      profile = cached.profile;
       _stravaActivities = cached.stravaActivities;
       _stravaEnrichments = Map<String, StravaActivityEnrichment>.from(cached.stravaEnrichments);
       _lastSyncedAt = cached.lastSyncedAt;
       final loadStats = TrainingLoadCalculator.computeFromActivities(activities);
       pmcSeries = loadStats.pmcSeries;
+      profile = AthletePhysiologicalProfile(
+        acwrRatio: loadStats.acwr ?? cached.profile.acwrRatio,
+        acwrStatus: loadStats.acwrStatus ?? cached.profile.acwrStatus,
+        ctlFitness: loadStats.ctl ?? cached.profile.ctlFitness,
+        atlFatigue: loadStats.atl ?? cached.profile.atlFatigue,
+        tsbForm: loadStats.tsb ?? cached.profile.tsbForm,
+        restingHr: cached.profile.restingHr,
+        hrvMs: cached.profile.hrvMs,
+        vo2MaxEst: cached.profile.vo2MaxEst,
+        dailySteps: cached.profile.dailySteps,
+        activeCalories: cached.profile.activeCalories,
+      );
       _rebuildWeeklyScheduleFromActivities();
       await _reconcilePlanCompliance(persistIfChanged: true);
     }
@@ -630,6 +678,8 @@ class AppState extends ChangeNotifier {
           splits: a.splits.isEmpty ? prev.splits : a.splits,
           routePoints: a.routePoints.isEmpty ? prev.routePoints : a.routePoints,
           deviceHardware: a.deviceHardware.isEmpty ? prev.deviceHardware : a.deviceHardware,
+          garminHrZones: a.garminHrZones ?? prev.garminHrZones,
+          garminPowerZones: a.garminPowerZones ?? prev.garminPowerZones,
         );
       }).toList();
 
@@ -909,9 +959,11 @@ class AppState extends ChangeNotifier {
         );
       }
       _loadedSplitIds.add(activityId);
+      bool updated = false;
       final currentIdx = activities.indexWhere((a) => a.id == activityId);
       if (currentIdx >= 0) {
         activities[currentIdx] = activities[currentIdx].copyWith(splits: splits);
+        if (splits.isNotEmpty) updated = true;
       }
 
       // Also load high-resolution GPS route polyline for pace-heat map if missing
@@ -929,6 +981,7 @@ class AppState extends ChangeNotifier {
           final refreshedIdx = activities.indexWhere((a) => a.id == activityId);
           if (refreshedIdx >= 0 && pts.isNotEmpty) {
             activities[refreshedIdx] = activities[refreshedIdx].copyWith(routePoints: pts);
+            updated = true;
           }
         } catch (_) {
           // Non-fatal
@@ -953,10 +1006,14 @@ class AppState extends ChangeNotifier {
               garminPowerZones:
                   zones.powerZones.isNotEmpty ? zones.powerZones : null,
             );
+            updated = true;
           }
         } catch (_) {
           // Non-fatal
         }
+      }
+      if (updated) {
+        await _persistLocalCache();
       }
     } catch (_) {
       // Non-fatal: activity still renders without lap splits
@@ -1137,6 +1194,7 @@ class AppState extends ChangeNotifier {
     _stravaActivities = [];
     _stravaEnrichments = {};
     _loadedStravaDetailIds.clear();
+    await _persistLocalCache();
     notifyListeners();
   }
 
@@ -1154,7 +1212,7 @@ class AppState extends ChangeNotifier {
       activities: activities,
       profile: profile,
       pmcSeries: pmcSeries,
-      activePlan: _activeTrainingPlan,
+      activePlan: activeTrainingPlan,
     );
   }
 
@@ -1477,14 +1535,15 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final currentPlan = activeTrainingPlan;
       final reply = await _withChatGptSessionRetry(
         (s) => _chatGptService.sendCoachMessage(
           session: s,
           history: historyBeforeUser,
           userMessage: trimmed,
           athleteContext: deriveAthleteContext(),
-          config: config ?? _activeTrainingPlan?.config,
-          activePlan: _activeTrainingPlan,
+          config: config ?? currentPlan?.config,
+          activePlan: currentPlan,
           unitSystem: _unitSystem,
         ),
       );
@@ -1498,7 +1557,7 @@ class AppState extends ChangeNotifier {
           createdAt: DateTime.now().toUtc(),
         ),
       ];
-      await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+      await _persistTrainingPlans();
       return true;
     } catch (e) {
       _planError = e.toString();
@@ -1539,9 +1598,9 @@ class AppState extends ChangeNotifier {
       );
       final matched = WorkoutComplianceMatcher.matchPlan(generated, activities);
       if (applyImmediately) {
-        _activeTrainingPlan = matched;
+        _replaceOrSetActivePlan(matched);
         _selectedPlannedWorkout = null;
-        await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+        await _persistTrainingPlans();
       }
       return matched;
     } catch (e) {
@@ -1556,17 +1615,114 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> applyGeneratedPlan(TrainingPlan plan) async {
+  Future<void> _persistTrainingPlans() {
+    return _trainingPlanStore.savePlans(_trainingPlans, _coachMessages);
+  }
+
+  void _replaceOrSetActivePlan(TrainingPlan plan) {
+    final current = activeTrainingPlan;
+    if (current == null) {
+      _trainingPlans = [plan];
+    } else {
+      final idx = _trainingPlans.indexWhere((p) => p.id == current.id);
+      if (idx >= 0) {
+        final updated = List<TrainingPlan>.from(_trainingPlans);
+        updated[idx] = plan;
+        _trainingPlans = updated;
+      } else {
+        _trainingPlans = [plan, ..._trainingPlans];
+      }
+    }
+    _selectedPlanId = plan.id;
+  }
+
+  Future<void> applyGeneratedPlan(
+    TrainingPlan plan, {
+    bool stack = false,
+  }) async {
     final matched = WorkoutComplianceMatcher.matchPlan(plan, activities);
-    _activeTrainingPlan = matched;
+    if (stack) {
+      final existingIdx = _trainingPlans.indexWhere((p) => p.id == matched.id);
+      if (existingIdx >= 0) {
+        final updated = List<TrainingPlan>.from(_trainingPlans);
+        updated[existingIdx] = matched;
+        _trainingPlans = updated;
+      } else {
+        _trainingPlans = [..._trainingPlans, matched];
+      }
+      _selectedPlanId = matched.id;
+    } else {
+      _replaceOrSetActivePlan(matched);
+    }
     _selectedPlannedWorkout = null;
     _planError = null;
-    await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+    await _persistTrainingPlans();
     notifyListeners();
   }
 
+  Future<void> addStackedPlan(TrainingPlan plan) {
+    return applyGeneratedPlan(plan, stack: true);
+  }
+
+  Future<void> cancelTrainingPlan(String planId) async {
+    final idx = _trainingPlans.indexWhere((p) => p.id == planId);
+    if (idx < 0) return;
+
+    final removed = _trainingPlans[idx];
+    final updated = List<TrainingPlan>.from(_trainingPlans)..removeAt(idx);
+    _trainingPlans = updated;
+
+    final selected = _selectedPlannedWorkout;
+    if (selected != null && _planContainsWorkout(removed, selected.id)) {
+      _selectedPlannedWorkout = null;
+    }
+
+    if (_selectedPlanId == planId) {
+      _selectedPlanId =
+          _trainingPlans.isNotEmpty ? _trainingPlans.first.id : null;
+    }
+
+    await _persistTrainingPlans();
+    notifyListeners();
+
+    if (_session != null) {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      for (final w in removed.allWorkouts) {
+        if (w.status != WorkoutStatus.scheduled) continue;
+        final d = w.scheduledDate;
+        if (d == null || d.isBefore(today)) continue;
+
+        final scheduleId = (w.garminScheduleId?.trim().isNotEmpty == true)
+            ? w.garminScheduleId!.trim()
+            : w.brickRunLeg?.garminScheduleId?.trim();
+        final workoutId = (w.garminWorkoutId?.trim().isNotEmpty == true)
+            ? w.garminWorkoutId!.trim()
+            : w.brickRunLeg?.garminWorkoutId?.trim();
+
+        if ((scheduleId == null || scheduleId.isEmpty) &&
+            (workoutId == null || workoutId.isEmpty)) {
+          continue;
+        }
+
+        try {
+          await _withGarminSessionRetry(
+            (s) => _garminService.deleteScheduledWorkout(
+              s,
+              scheduleId: scheduleId,
+              workoutId: workoutId,
+            ),
+          );
+        } catch (_) {
+          // Best-effort cleanup so canceled workouts don't linger on Garmin.
+        }
+      }
+    }
+  }
+
   Future<bool> adaptRemainingPlan({String? userFeedback}) async {
-    if (_activeTrainingPlan == null || _isGeneratingPlan) return false;
+    final currentPlan = activeTrainingPlan;
+    if (currentPlan == null || _isGeneratingPlan) return false;
     if (_chatGptSession == null) {
       _planError = 'Please connect your ChatGPT account first.';
       notifyListeners();
@@ -1581,16 +1737,16 @@ class AppState extends ChangeNotifier {
       final adapted = await _withChatGptSessionRetry(
         (s) => _chatGptService.adaptTrainingPlan(
           session: s,
-          existingPlan: _activeTrainingPlan!,
+          existingPlan: currentPlan,
           athleteContext: deriveAthleteContext(),
           userFeedback: userFeedback,
           unitSystem: _unitSystem,
         ),
       );
       final matched = WorkoutComplianceMatcher.matchPlan(adapted, activities);
-      _activeTrainingPlan = matched;
+      _replaceOrSetActivePlan(matched);
       _syncSelectedPlannedWorkout();
-      await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+      await _persistTrainingPlans();
       return true;
     } catch (e) {
       _planError = e.toString();
@@ -1623,10 +1779,11 @@ class AppState extends ChangeNotifier {
   /// Builds a copy-ready adaptation prompt for ChatGPT web/app based on the
   /// active plan, adherence, and optional [userFeedback].
   String buildCopyableAdaptPrompt({String? userFeedback}) {
-    if (_activeTrainingPlan == null) return '';
+    final currentPlan = activeTrainingPlan;
+    if (currentPlan == null) return '';
     return _chatGptService.buildCopyableAdaptPrompt(
       athleteContext: deriveAthleteContext(),
-      existingPlan: _activeTrainingPlan!,
+      existingPlan: currentPlan,
       userFeedback: userFeedback,
       unitSystem: _unitSystem,
     );
@@ -1644,7 +1801,7 @@ class AppState extends ChangeNotifier {
       final parsed = _chatGptService.parseImportedPlan(
         rawText,
         config: config,
-        existingPlan: asAdaptation ? _activeTrainingPlan : null,
+        existingPlan: asAdaptation ? activeTrainingPlan : null,
       );
       final matched = WorkoutComplianceMatcher.matchPlan(parsed, activities);
       notifyListeners();
@@ -1660,43 +1817,52 @@ class AppState extends ChangeNotifier {
     String workoutId,
     WorkoutStatus status,
   ) async {
-    if (_activeTrainingPlan == null) return;
+    if (_trainingPlans.isEmpty) return;
 
-    final updated = _updateWorkoutInPlan(
-      _activeTrainingPlan!,
-      workoutId,
-      (w) {
-        if (status == WorkoutStatus.completed) {
+    final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+    bool changed = false;
+    for (var i = 0; i < updatedPlans.length; i++) {
+      final updated = _updateWorkoutInPlan(
+        updatedPlans[i],
+        workoutId,
+        (w) {
+          if (status == WorkoutStatus.completed) {
+            final updatedLeg = w.brickRunLeg?.copyWith(
+              status: WorkoutStatus.completed,
+              adherencePercent: w.brickRunLeg?.adherencePercent ??
+                  (w.brickRunLeg?.matchedActivityId == null ? 100.0 : null),
+            );
+            return w.copyWith(
+              status: WorkoutStatus.completed,
+              adherencePercent: w.adherencePercent ??
+                  (w.matchedActivityId == null ? 100.0 : null),
+              brickRunLeg: updatedLeg,
+            );
+          }
           final updatedLeg = w.brickRunLeg?.copyWith(
-            status: WorkoutStatus.completed,
-            adherencePercent: w.brickRunLeg?.adherencePercent ??
-                (w.brickRunLeg?.matchedActivityId == null ? 100.0 : null),
+            status: status,
+            clearMatchedActivityId: true,
+            clearAdherencePercent: true,
           );
           return w.copyWith(
-            status: WorkoutStatus.completed,
-            adherencePercent: w.adherencePercent ??
-                (w.matchedActivityId == null ? 100.0 : null),
+            status: status,
+            clearMatchedActivityId: true,
+            clearAdherencePercent: true,
             brickRunLeg: updatedLeg,
           );
-        }
-        final updatedLeg = w.brickRunLeg?.copyWith(
-          status: status,
-          clearMatchedActivityId: true,
-          clearAdherencePercent: true,
-        );
-        return w.copyWith(
-          status: status,
-          clearMatchedActivityId: true,
-          clearAdherencePercent: true,
-          brickRunLeg: updatedLeg,
-        );
-      },
-    );
+        },
+      );
+      if (updated != null) {
+        updatedPlans[i] = updated;
+        changed = true;
+        break;
+      }
+    }
 
-    if (updated == null) return;
-    _activeTrainingPlan = updated;
+    if (!changed) return;
+    _trainingPlans = updatedPlans;
     _syncSelectedPlannedWorkout();
-    await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+    await _persistTrainingPlans();
     notifyListeners();
   }
 
@@ -1704,47 +1870,149 @@ class AppState extends ChangeNotifier {
     String workoutId,
     DateTime newDate,
   ) async {
-    if (_activeTrainingPlan == null) return;
+    if (_trainingPlans.isEmpty) return;
+    final found = _findWorkoutAcrossPlans(workoutId);
+    if (found == null) return;
+
+    final target = found.workout;
     final dateKey = PlannedWorkout.formatLocalDate(newDate);
+    final dateChanged = dateKey != target.date;
+    if (!dateChanged &&
+        (target.brickRunLeg == null || target.brickRunLeg!.date == dateKey)) {
+      return;
+    }
 
-    final updated = _updateWorkoutInPlan(
-      _activeTrainingPlan!,
-      workoutId,
-      (w) {
-        final dateChanged = dateKey != w.date;
-        final updatedLeg = w.brickRunLeg?.copyWith(
-          date: dateKey,
-          clearGarminWorkoutId: dateChanged,
-          clearGarminScheduleId: dateChanged,
-          clearGarminSyncedAt: dateChanged,
-        );
-        return w.copyWith(
-          date: dateKey,
-          clearGarminWorkoutId: dateChanged,
-          clearGarminScheduleId: dateChanged,
-          clearGarminSyncedAt: dateChanged,
-          brickRunLeg: updatedLeg,
-        );
-      },
-    );
+    final existingWorkoutId =
+        (target.garminWorkoutId?.trim().isNotEmpty == true)
+            ? target.garminWorkoutId!.trim()
+            : target.brickRunLeg?.garminWorkoutId?.trim();
+    final existingScheduleId =
+        (target.garminScheduleId?.trim().isNotEmpty == true)
+            ? target.garminScheduleId!.trim()
+            : target.brickRunLeg?.garminScheduleId?.trim();
+    final hasGarminWorkout =
+        existingWorkoutId != null && existingWorkoutId.isNotEmpty;
+    final hasGarminSchedule =
+        existingScheduleId != null && existingScheduleId.isNotEmpty;
 
-    if (updated == null) return;
-    _activeTrainingPlan = WorkoutComplianceMatcher.matchPlan(updated, activities);
+    String? newScheduleId;
+    DateTime? newSyncedAt;
+    bool preserveGarminSync = false;
+
+    if (dateChanged && hasGarminWorkout && hasGarminSchedule) {
+      if (_session == null) {
+        _planError =
+            'Workout moved to $dateKey, but Garmin Connect is not signed in so the Garmin schedule could not be updated.';
+        _garminSyncStatus = null;
+      } else {
+        _planError = null;
+        try {
+          await _withGarminSessionRetry(
+            (s) => _garminService.deleteScheduledWorkout(
+              s,
+              scheduleId: existingScheduleId,
+            ),
+          );
+          newScheduleId = await _withGarminSessionRetry(
+            (s) => _garminService.scheduleWorkout(
+              s,
+              existingWorkoutId,
+              newDate,
+            ),
+          );
+          newSyncedAt = DateTime.now().toUtc();
+          preserveGarminSync = true;
+          _garminSyncStatus =
+              'Rescheduled "${target.title}" on Garmin Connect to $dateKey.';
+        } catch (e) {
+          _planError =
+              'Workout moved to $dateKey, but Garmin Connect reschedule failed: $e';
+          _garminSyncStatus = null;
+        }
+      }
+    } else if (dateChanged && (hasGarminWorkout || hasGarminSchedule)) {
+      if (_session == null) {
+        _planError =
+            'Workout moved to $dateKey, but Garmin Connect is not signed in so stale Garmin sync state was cleared.';
+        _garminSyncStatus = null;
+      }
+    }
+
+    final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+    bool changed = false;
+    for (var i = 0; i < updatedPlans.length; i++) {
+      final updated = _updateWorkoutInPlan(
+        updatedPlans[i],
+        workoutId,
+        (w) {
+          if (preserveGarminSync) {
+            final updatedLeg = w.brickRunLeg?.copyWith(
+              date: dateKey,
+              garminWorkoutId: existingWorkoutId,
+              garminScheduleId: newScheduleId,
+              garminSyncedAt: newSyncedAt,
+            );
+            return w.copyWith(
+              date: dateKey,
+              garminWorkoutId: existingWorkoutId,
+              garminScheduleId: newScheduleId,
+              garminSyncedAt: newSyncedAt,
+              brickRunLeg: updatedLeg,
+            );
+          }
+          final updatedLeg = w.brickRunLeg?.copyWith(
+            date: dateKey,
+            clearGarminWorkoutId: dateChanged,
+            clearGarminScheduleId: dateChanged,
+            clearGarminSyncedAt: dateChanged,
+          );
+          return w.copyWith(
+            date: dateKey,
+            clearGarminWorkoutId: dateChanged,
+            clearGarminScheduleId: dateChanged,
+            clearGarminSyncedAt: dateChanged,
+            brickRunLeg: updatedLeg,
+          );
+        },
+      );
+      if (updated != null) {
+        updatedPlans[i] =
+            WorkoutComplianceMatcher.matchPlan(updated, activities);
+        changed = true;
+        break;
+      }
+    }
+
+    if (!changed) return;
+    _trainingPlans = updatedPlans;
     _syncSelectedPlannedWorkout();
-    await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+    await _persistTrainingPlans();
     notifyListeners();
   }
 
-  Future<bool> syncWorkoutToGarmin(String workoutId) async {
-    if (_activeTrainingPlan == null || _isSyncingGarminWorkouts) return false;
+  ({int planIndex, TrainingPlan plan, PlannedWorkout workout})?
+      _findWorkoutAcrossPlans(String workoutId) {
+    for (var i = 0; i < _trainingPlans.length; i++) {
+      final plan = _trainingPlans[i];
+      final target = _findWorkoutInPlan(plan, workoutId);
+      if (target != null) {
+        return (planIndex: i, plan: plan, workout: target);
+      }
+    }
+    return null;
+  }
 
-    final target = _findWorkoutInPlan(_activeTrainingPlan!, workoutId);
-    if (target == null) {
-      _planError = 'Workout not found in active training plan.';
+  Future<bool> syncWorkoutToGarmin(String workoutId) async {
+    if (_trainingPlans.isEmpty || _isSyncingGarminWorkouts) return false;
+
+    final found = _findWorkoutAcrossPlans(workoutId);
+    if (found == null) {
+      _planError = 'Workout not found in active training plans.';
       notifyListeners();
       return false;
     }
 
+    final target = found.workout;
     if (!GarminWorkoutSerializer.isGarminPushable(target) ||
         target.scheduledDate == null) {
       _planError =
@@ -1768,17 +2036,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final zones = _activeTrainingPlan?.config.zones ?? deriveAthleteZones();
+      final zones = found.plan.config.zones;
       final updatedWorkout = await _pushSingleWorkoutToGarmin(target, zones);
-      final updatedPlan = _updateWorkoutInPlan(
-        _activeTrainingPlan!,
-        target.id,
-        (_) => updatedWorkout,
-      );
-      if (updatedPlan != null) {
-        _activeTrainingPlan = updatedPlan;
-        _syncSelectedPlannedWorkout();
-        await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+      final currentPlanIdx =
+          _trainingPlans.indexWhere((p) => p.id == found.plan.id);
+      if (currentPlanIdx >= 0) {
+        final updatedPlan = _updateWorkoutInPlan(
+          _trainingPlans[currentPlanIdx],
+          target.id,
+          (_) => updatedWorkout,
+        );
+        if (updatedPlan != null) {
+          final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+          updatedPlans[currentPlanIdx] = updatedPlan;
+          _trainingPlans = updatedPlans;
+          _syncSelectedPlannedWorkout();
+          await _persistTrainingPlans();
+        }
       }
       return true;
     } catch (e) {
@@ -1791,11 +2065,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<bool> removeWorkoutFromGarmin(String workoutId) async {
-    if (_activeTrainingPlan == null || _isSyncingGarminWorkouts) return false;
+    if (_trainingPlans.isEmpty || _isSyncingGarminWorkouts) return false;
 
-    final target = _findWorkoutInPlan(_activeTrainingPlan!, workoutId);
-    if (target == null) return false;
+    final found = _findWorkoutAcrossPlans(workoutId);
+    if (found == null) return false;
 
+    final target = found.workout;
     final scheduleId =
         target.garminScheduleId ?? target.brickRunLeg?.garminScheduleId;
     final garminWorkoutId =
@@ -1824,24 +2099,30 @@ class AppState extends ChangeNotifier {
           workoutId: garminWorkoutId,
         ),
       );
-      final updatedPlan = _updateWorkoutInPlan(
-        _activeTrainingPlan!,
-        target.id,
-        (w) => w.copyWith(
-          clearGarminWorkoutId: true,
-          clearGarminScheduleId: true,
-          clearGarminSyncedAt: true,
-          brickRunLeg: w.brickRunLeg?.copyWith(
+      final currentPlanIdx =
+          _trainingPlans.indexWhere((p) => p.id == found.plan.id);
+      if (currentPlanIdx >= 0) {
+        final updatedPlan = _updateWorkoutInPlan(
+          _trainingPlans[currentPlanIdx],
+          target.id,
+          (w) => w.copyWith(
             clearGarminWorkoutId: true,
             clearGarminScheduleId: true,
             clearGarminSyncedAt: true,
+            brickRunLeg: w.brickRunLeg?.copyWith(
+              clearGarminWorkoutId: true,
+              clearGarminScheduleId: true,
+              clearGarminSyncedAt: true,
+            ),
           ),
-        ),
-      );
-      if (updatedPlan != null) {
-        _activeTrainingPlan = updatedPlan;
-        _syncSelectedPlannedWorkout();
-        await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+        );
+        if (updatedPlan != null) {
+          final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+          updatedPlans[currentPlanIdx] = updatedPlan;
+          _trainingPlans = updatedPlans;
+          _syncSelectedPlannedWorkout();
+          await _persistTrainingPlans();
+        }
       }
       return true;
     } catch (e) {
@@ -1854,63 +2135,100 @@ class AppState extends ChangeNotifier {
   }
 
   Future<int> syncUpcomingWorkoutsToGarmin({int days = 14}) async {
-    if (_activeTrainingPlan == null ||
-        _isSyncingGarminWorkouts ||
-        days <= 0) {
+    if (_trainingPlans.isEmpty || _isSyncingGarminWorkouts || days <= 0) {
       return 0;
     }
 
     if (_session == null) {
       _planError = 'Please sign in to Garmin Connect first.';
+      _garminSyncStatus = null;
       notifyListeners();
       return 0;
     }
 
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final horizon = today.add(Duration(days: days));
+    final horizon = DateTime(now.year, now.month, now.day + days);
 
-    final eligible = _activeTrainingPlan!.allWorkouts.where((w) {
-      if (w.status != WorkoutStatus.scheduled) return false;
-      if (!GarminWorkoutSerializer.isGarminPushable(w)) return false;
-      if (w.isSyncedToGarmin) return false;
-      final d = w.scheduledDate;
-      if (d == null) return false;
-      return !d.isBefore(today) && d.isBefore(horizon);
-    }).toList();
+    final eligible =
+        <({String planId, AthleteZonesSnapshot zones, PlannedWorkout workout})>[];
+    for (final plan in _trainingPlans) {
+      for (final w in plan.allWorkouts) {
+        if (w.status != WorkoutStatus.scheduled) continue;
+        if (!GarminWorkoutSerializer.isGarminPushable(w)) continue;
+        final alreadySynced =
+            w.isSyncedToGarmin || (w.brickRunLeg?.isSyncedToGarmin ?? false);
+        if (alreadySynced) continue;
+        final d = w.scheduledDate;
+        if (d == null) continue;
+        if (!d.isBefore(today) && d.isBefore(horizon)) {
+          eligible.add((planId: plan.id, zones: plan.config.zones, workout: w));
+        }
+      }
+    }
 
-    if (eligible.isEmpty) return 0;
+    if (eligible.isEmpty) {
+      _planError = null;
+      _garminSyncStatus =
+          'All upcoming pushable workouts (next $days days) are already synced to Garmin Connect.';
+      notifyListeners();
+      return 0;
+    }
 
     _isSyncingGarminWorkouts = true;
     _planError = null;
+    _garminSyncStatus = null;
     notifyListeners();
 
     int syncedCount = 0;
-    final zones = _activeTrainingPlan?.config.zones ?? deriveAthleteZones();
+    int failedCount = 0;
+    String? firstError;
 
     try {
-      for (final workout in eligible) {
+      for (var i = 0; i < eligible.length; i++) {
+        final entry = eligible[i];
         try {
-          final pushed = await _pushSingleWorkoutToGarmin(workout, zones);
-          final updatedPlan = _updateWorkoutInPlan(
-            _activeTrainingPlan!,
-            workout.id,
-            (_) => pushed,
-          );
-          if (updatedPlan != null) {
-            _activeTrainingPlan = updatedPlan;
-            _syncSelectedPlannedWorkout();
+          final pushed =
+              await _pushSingleWorkoutToGarmin(entry.workout, entry.zones);
+          final planIdx =
+              _trainingPlans.indexWhere((p) => p.id == entry.planId);
+          if (planIdx >= 0) {
+            final updatedPlan = _updateWorkoutInPlan(
+              _trainingPlans[planIdx],
+              entry.workout.id,
+              (_) => pushed,
+            );
+            if (updatedPlan != null) {
+              final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+              updatedPlans[planIdx] = updatedPlan;
+              _trainingPlans = updatedPlans;
+              _syncSelectedPlannedWorkout();
+            }
           }
           syncedCount++;
         } catch (e) {
-          _planError = e.toString();
+          failedCount++;
+          firstError ??= e.toString();
           if (e is GarminAuthException || e is GarminUnauthorizedException) {
+            failedCount += (eligible.length - i - 1);
             break;
           }
         }
       }
       if (syncedCount > 0) {
-        await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+        await _persistTrainingPlans();
+      }
+      if (failedCount == 0) {
+        _planError = null;
+        _garminSyncStatus =
+            'Synced $syncedCount workout${syncedCount == 1 ? '' : 's'} to Garmin Connect.';
+      } else {
+        _garminSyncStatus = syncedCount > 0
+            ? 'Synced $syncedCount of ${eligible.length} workouts to Garmin Connect ($failedCount failed).'
+            : null;
+        _planError = syncedCount > 0
+            ? 'Synced $syncedCount of ${eligible.length} workouts to Garmin Connect ($failedCount failed): $firstError'
+            : 'Garmin workout sync failed: $firstError';
       }
       return syncedCount;
     } finally {
@@ -1996,37 +2314,56 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  bool _planContainsWorkout(TrainingPlan plan, String workoutId) {
+    for (final w in plan.allWorkouts) {
+      if (w.id == workoutId ||
+          (w.brickRunLeg != null && w.brickRunLeg!.id == workoutId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _syncSelectedPlannedWorkout() {
     final selected = _selectedPlannedWorkout;
-    if (selected == null || _activeTrainingPlan == null) return;
-    for (final w in _activeTrainingPlan!.allWorkouts) {
-      if (w.id == selected.id) {
-        _selectedPlannedWorkout = w;
-        return;
-      }
-      if (w.brickRunLeg != null && w.brickRunLeg!.id == selected.id) {
-        _selectedPlannedWorkout = w.brickRunLeg;
-        return;
+    if (selected == null || _trainingPlans.isEmpty) {
+      _selectedPlannedWorkout = null;
+      return;
+    }
+    for (final plan in _trainingPlans) {
+      for (final w in plan.allWorkouts) {
+        if (w.id == selected.id) {
+          _selectedPlannedWorkout = w;
+          return;
+        }
+        if (w.brickRunLeg != null && w.brickRunLeg!.id == selected.id) {
+          _selectedPlannedWorkout = w.brickRunLeg;
+          return;
+        }
       }
     }
     _selectedPlannedWorkout = null;
   }
 
   Future<void> _reconcilePlanCompliance({required bool persistIfChanged}) async {
-    if (_activeTrainingPlan == null) return;
-    final matched = WorkoutComplianceMatcher.matchPlan(
-      _activeTrainingPlan!,
-      activities,
-    );
-    final changed =
-        jsonEncode(matched.toJson()) != jsonEncode(_activeTrainingPlan!.toJson());
-    if (!changed) return;
+    if (_trainingPlans.isEmpty) return;
+    final updatedPlans = List<TrainingPlan>.from(_trainingPlans);
+    bool anyChanged = false;
+    for (var i = 0; i < updatedPlans.length; i++) {
+      final original = updatedPlans[i];
+      final matched = WorkoutComplianceMatcher.matchPlan(original, activities);
+      if (jsonEncode(matched.toJson()) != jsonEncode(original.toJson())) {
+        updatedPlans[i] = matched;
+        anyChanged = true;
+      }
+    }
+    if (!anyChanged) return;
 
-    _activeTrainingPlan = matched;
+    _trainingPlans = updatedPlans;
     _syncSelectedPlannedWorkout();
     if (persistIfChanged) {
       try {
-        await _trainingPlanStore.save(_activeTrainingPlan, _coachMessages);
+        await _persistTrainingPlans();
       } catch (_) {
         // Non-fatal persistence error
       }
@@ -2058,13 +2395,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  static int _computeDaysRemaining(DateTime raceDate) {
+    final now = DateTime.now();
+    final todayUtc = DateTime.utc(now.year, now.month, now.day);
+    final raceUtc = DateTime.utc(raceDate.year, raceDate.month, raceDate.day);
+    return raceUtc.difference(todayUtc).inDays.clamp(0, 9999);
+  }
+
   void addRaceTarget({
     required String name,
     required RaceTier tier,
     required DateTime raceDate,
     String focusDescription = '',
   }) {
-    final daysRemaining = raceDate.difference(DateTime.now()).inDays.clamp(0, 9999);
+    final daysRemaining = _computeDaysRemaining(raceDate);
     final Color color = switch (tier) {
       RaceTier.tierA => AppColors.swimPrimary,
       RaceTier.tierB => AppColors.bikeSecondary,
@@ -2076,7 +2420,7 @@ class AppState extends ChangeNotifier {
         name: name.trim(),
         tier: tier,
         raceDate: raceDate,
-        countdownText: '$daysRemaining days',
+        countdownText: '$daysRemaining ${daysRemaining == 1 ? 'day' : 'days'}',
         daysRemaining: daysRemaining,
         focusDescription: focusDescription.trim().isEmpty
             ? DateFormat('MMM d, yyyy').format(raceDate)
@@ -2123,7 +2467,7 @@ class AppState extends ChangeNotifier {
         (t) => t.name == tierName,
         orElse: () => RaceTier.tierA,
       );
-      final daysRemaining = raceDate.difference(DateTime.now()).inDays.clamp(0, 9999);
+      final daysRemaining = _computeDaysRemaining(raceDate);
       final color = switch (tier) {
         RaceTier.tierA => AppColors.swimPrimary,
         RaceTier.tierB => AppColors.bikeSecondary,
@@ -2136,7 +2480,7 @@ class AppState extends ChangeNotifier {
           name: name,
           tier: tier,
           raceDate: raceDate,
-          countdownText: '$daysRemaining days',
+          countdownText: '$daysRemaining ${daysRemaining == 1 ? 'day' : 'days'}',
           daysRemaining: daysRemaining,
           focusDescription: desc.isEmpty ? DateFormat('MMM d, yyyy').format(raceDate) : desc,
           blockProgress: (1.0 - (daysRemaining / 120.0)).clamp(0.05, 1.0),
@@ -2151,10 +2495,9 @@ class AppState extends ChangeNotifier {
 
   void _rebuildWeeklyScheduleFromActivities() {
     final now = DateTime.now();
-    // Monday of current week
-    final monday = DateTime(now.year, now.month, now.day)
-        .subtract(Duration(days: now.weekday - 1));
-    final sundayEnd = monday.add(const Duration(days: 7));
+    // Monday of current week (calendar arithmetic avoids DST shift)
+    final monday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+    final sundayEnd = DateTime(monday.year, monday.month, monday.day + 7);
     const dayKeys = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
     scheduledWorkouts = activities
@@ -2162,13 +2505,27 @@ class AppState extends ChangeNotifier {
         .map((a) {
           final dayKey = dayKeys[(a.timestamp.weekday - 1).clamp(0, 6)];
           final tssVal = a.tss?.round() ?? ((a.durationSeconds / 3600.0) * 50.0).round();
+          final distText = a.distanceKm > 0
+              ? ' • ${UnitFormatter.formatDistance(a.distanceKm, _unitSystem, discipline: a.discipline)}'
+              : '';
+          final paceText = (a.distanceKm > 0 && a.durationSeconds > 0)
+              ? UnitFormatter.formatPaceFromDistanceAndDuration(
+                  a.discipline,
+                  a.distanceKm,
+                  a.durationSeconds,
+                  _unitSystem,
+                )
+              : a.avgSpeedOrPace;
+          final resolvedPace = paceText == '—' && a.avgSpeedOrPace.isNotEmpty
+              ? a.avgSpeedOrPace
+              : paceText;
           return ScheduledWorkout(
             id: a.id,
             title: a.title,
             discipline: a.discipline,
-            durationText: '${a.movingTime}${a.distanceKm > 0 ? ' • ${a.distanceKm} km' : ''}',
+            durationText: '${a.movingTime}$distText',
             tss: tssVal,
-            prescription: a.avgHr > 0 ? 'Avg HR ${a.avgHr} bpm • ${a.avgSpeedOrPace}' : a.avgSpeedOrPace,
+            prescription: a.avgHr > 0 ? 'Avg HR ${a.avgHr} bpm • $resolvedPace' : resolvedPace,
             isCompleted: true,
             adherencePercent: 100.0,
             dayOfWeek: dayKey,

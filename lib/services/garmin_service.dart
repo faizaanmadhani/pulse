@@ -945,6 +945,7 @@ class GarminService {
           'https://connectapi.${session.domain}/usersummary-service/usersummary/daily/$displayName',
         ).replace(queryParameters: {'calendarDate': dateStr});
         final res = await _client.get(summaryUri, headers: _apiHeaders(session)).timeout(_timeout);
+        if (res.statusCode == 401) throw const GarminUnauthorizedException();
         if (res.statusCode == 200 && res.body.isNotEmpty) {
           final json = jsonDecode(res.body);
           if (json is Map<String, dynamic>) {
@@ -953,6 +954,8 @@ class GarminService {
             activeCalories = (json['activeKilocalories'] as num?)?.round();
           }
         }
+      } on GarminUnauthorizedException {
+        rethrow;
       } catch (_) {}
     }
 
@@ -960,6 +963,7 @@ class GarminService {
     try {
       final hrvUri = Uri.parse('https://connectapi.${session.domain}/hrv-service/hrv/$dateStr');
       final res = await _client.get(hrvUri, headers: _apiHeaders(session)).timeout(_timeout);
+      if (res.statusCode == 401) throw const GarminUnauthorizedException();
       if (res.statusCode == 200 && res.body.isNotEmpty) {
         final json = jsonDecode(res.body);
         if (json is Map<String, dynamic>) {
@@ -968,6 +972,8 @@ class GarminService {
               (summary?['weeklyAvg'] as num?)?.round();
         }
       }
+    } on GarminUnauthorizedException {
+      rethrow;
     } catch (_) {}
 
     // 3. VO2 Max
@@ -976,6 +982,7 @@ class GarminService {
         'https://connectapi.${session.domain}/metrics-service/metrics/maxmet/latest/$dateStr',
       );
       final res = await _client.get(maxMetUri, headers: _apiHeaders(session)).timeout(_timeout);
+      if (res.statusCode == 401) throw const GarminUnauthorizedException();
       if (res.statusCode == 200 && res.body.isNotEmpty) {
         final decoded = jsonDecode(res.body);
         Map<String, dynamic>? entry;
@@ -991,6 +998,8 @@ class GarminService {
             (cycling?['vo2MaxPreciseValue'] as num?)?.toDouble() ??
             (cycling?['vo2MaxValue'] as num?)?.toDouble();
       }
+    } on GarminUnauthorizedException {
+      rethrow;
     } catch (_) {}
 
     return GarminDailyStats(
@@ -1364,7 +1373,8 @@ class TrainingLoadCalculator {
     final dailyLoad = <DateTime, double>{};
     DateTime? earliestActivityDay;
     for (final act in activities) {
-      final d = DateTime.utc(act.timestamp.year, act.timestamp.month, act.timestamp.day);
+      final localTs = act.timestamp.toLocal();
+      final d = DateTime.utc(localTs.year, localTs.month, localTs.day);
       if (d.isAfter(endDay)) continue;
       if (earliestActivityDay == null || d.isBefore(earliestActivityDay)) {
         earliestActivityDay = d;
@@ -1392,6 +1402,11 @@ class TrainingLoadCalculator {
     double atl = 0.0;
     final series = <PmcDataPoint>[];
 
+    double roundOne(double v) {
+      final r = double.parse(v.toStringAsFixed(1));
+      return r == 0.0 ? 0.0 : r;
+    }
+
     for (int i = 0; i < totalDays; i++) {
       final utcDay = startDay.add(Duration(days: i));
       final tss = dailyLoad[utcDay] ?? 0.0;
@@ -1401,10 +1416,10 @@ class TrainingLoadCalculator {
       series.add(
         PmcDataPoint(
           date: DateTime(utcDay.year, utcDay.month, utcDay.day),
-          ctl: double.parse(ctl.toStringAsFixed(1)),
-          atl: double.parse(atl.toStringAsFixed(1)),
-          tsb: double.parse(tsb.toStringAsFixed(1)),
-          dailyTss: double.parse(tss.toStringAsFixed(1)),
+          ctl: roundOne(ctl),
+          atl: roundOne(atl),
+          tsb: roundOne(tsb),
+          dailyTss: roundOne(tss),
         ),
       );
     }

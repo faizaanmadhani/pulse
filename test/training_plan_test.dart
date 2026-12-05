@@ -7,6 +7,7 @@ import 'package:pulse_training_hub/models/performance_metrics.dart';
 import 'package:pulse_training_hub/models/training_block.dart' as legacy_block;
 import 'package:pulse_training_hub/models/training_plan.dart';
 import 'package:pulse_training_hub/services/training_plan_store.dart';
+import 'package:pulse_training_hub/state/app_state.dart';
 import 'package:pulse_training_hub/utils/athlete_context_builder.dart';
 import 'package:pulse_training_hub/utils/unit_formatter.dart';
 import 'package:pulse_training_hub/utils/workout_compliance_matcher.dart';
@@ -2474,6 +2475,157 @@ void main() {
         await roStore.save(basePlan.copyWith(name: 'After chmod'));
         expect((await roStore.load())?.plan?.name, 'After chmod');
       }
+    });
+
+    test('savePlans persists multiple stacked plans and loads legacy single-plan JSON', () async {
+      final tempDir = await Directory.systemTemp.createTemp('plan_store_multi_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final planFile = File('${tempDir.path}/training_plan.json');
+      final store = TrainingPlanStore(customFilePath: planFile.path);
+
+      final planA = _samplePlan().copyWith(id: 'plan_a', name: '70.3 Build');
+      final planB = _samplePlan().copyWith(id: 'plan_b', name: '10K Speed');
+
+      await store.savePlans([planA, planB]);
+      final loadedMulti = await store.load();
+      expect(loadedMulti, isNotNull);
+      expect(loadedMulti!.plans.map((p) => p.id), ['plan_a', 'plan_b']);
+      expect(loadedMulti.plan?.id, 'plan_a');
+
+      // Verify raw JSON writes both 'plans' and 'plan' for safety
+      final rawJson = jsonDecode(await planFile.readAsString()) as Map<String, dynamic>;
+      expect((rawJson['plans'] as List).length, 2);
+      expect((rawJson['plan'] as Map<String, dynamic>)['id'], 'plan_a');
+
+      // Backward compatibility: legacy file with only 'plan' and no 'plans'
+      await planFile.writeAsString(jsonEncode({
+        'schemaVersion': 1,
+        'plan': planB.toJson(),
+        'messages': [],
+      }));
+      final loadedLegacy = await store.load();
+      expect(loadedLegacy, isNotNull);
+      expect(loadedLegacy!.plans.length, 1);
+      expect(loadedLegacy.plans.first.id, 'plan_b');
+      expect(loadedLegacy.plan?.id, 'plan_b');
+    });
+  });
+
+  group('Group 5 — Multi-Plan Stacking, Cancel & Reschedule in AppState', () {
+    test('stacks plans, selects active plan, reschedules in stacked plan, and cancels cleanly', () async {
+      final tempDir = await Directory.systemTemp.createTemp('app_state_multi_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final planFile = File('${tempDir.path}/training_plan.json');
+      final store = TrainingPlanStore(customFilePath: planFile.path);
+
+      final state = AppState(
+        trainingPlanStore: store,
+        autoRestoreSession: false,
+      );
+
+      final planA = _samplePlan(
+        weeks: [
+          TrainingWeek(
+            weekNumber: 1,
+            startDate: '2026-11-16',
+            phaseName: 'Base',
+            focusSummary: 'Aerobic base',
+            targetHours: 5.0,
+            targetTss: 250,
+            workouts: [
+              PlannedWorkout(
+                id: 'a_w1',
+                date: '2026-11-20',
+                title: 'Plan A Long Run',
+                discipline: SportDiscipline.run,
+                archetype: WorkoutArchetype.easy,
+                estimatedDurationMinutes: 90,
+              ),
+            ],
+          ),
+        ],
+      ).copyWith(id: 'plan_a', name: 'Marathon Block');
+
+      final planB = _samplePlan(
+        weeks: [
+          TrainingWeek(
+            weekNumber: 1,
+            startDate: '2026-11-16',
+            phaseName: 'Build',
+            focusSummary: 'Swim focus',
+            targetHours: 3.0,
+            targetTss: 150,
+            workouts: [
+              PlannedWorkout(
+                id: 'b_w1',
+                date: '2026-11-18',
+                title: 'Plan B Swim',
+                discipline: SportDiscipline.swim,
+                archetype: WorkoutArchetype.threshold,
+                estimatedDurationMinutes: 45,
+              ),
+            ],
+          ),
+        ],
+      ).copyWith(id: 'plan_b', name: 'Swim Block');
+
+      // Apply first plan (non-stacked)
+      await state.applyGeneratedPlan(planA);
+      expect(state.activeTrainingPlans.length, 1);
+      expect(state.activeTrainingPlan?.id, 'plan_a');
+
+      // Stack second plan
+      await state.addStackedPlan(planB);
+      expect(state.activeTrainingPlans.map((p) => p.id), ['plan_a', 'plan_b']);
+      expect(state.activeTrainingPlan?.id, 'plan_b');
+
+      // Flattened scheduled workouts are sorted by date across all stacked plans
+      expect(
+        state.allScheduledWorkouts.map((w) => w.id),
+        ['b_w1', 'a_w1'],
+      );
+
+      // Select planA, then reschedule workout in non-selected stacked planB
+      state.selectActivePlan('plan_a');
+      expect(state.activeTrainingPlan?.id, 'plan_a');
+
+      await state.reschedulePlannedWorkout('b_w1', DateTime(2026, 11, 22));
+      expect(
+        state.allScheduledWorkouts.map((w) => w.id),
+        ['a_w1', 'b_w1'],
+      );
+      expect(
+        state.allScheduledWorkouts.last.date,
+        '2026-11-22',
+      );
+
+      // Restore into a fresh AppState to verify persistence of stacked plans
+      final restored = AppState(
+        trainingPlanStore: store,
+        autoRestoreSession: false,
+      );
+      await restored.restoreSession();
+      expect(restored.activeTrainingPlans.map((p) => p.id), ['plan_a', 'plan_b']);
+      expect(
+        restored.allScheduledWorkouts.firstWhere((w) => w.id == 'b_w1').date,
+        '2026-11-22',
+      );
+
+      // Select a workout belonging to planA and cancel planA
+      final wA = state.allScheduledWorkouts.firstWhere((w) => w.id == 'a_w1');
+      state.selectPlannedWorkout(wA);
+      expect(state.selectedPlannedWorkout?.id, 'a_w1');
+
+      await state.cancelTrainingPlan('plan_a');
+      expect(state.activeTrainingPlans.map((p) => p.id), ['plan_b']);
+      expect(state.activeTrainingPlan?.id, 'plan_b');
+      expect(state.selectedPlannedWorkout, isNull);
+
+      // Replace remaining plan via applyGeneratedPlan(stack: false)
+      final planC = planA.copyWith(id: 'plan_c', name: 'Spring 70.3');
+      await state.applyGeneratedPlan(planC);
+      expect(state.activeTrainingPlans.map((p) => p.id), ['plan_c']);
+      expect(state.activeTrainingPlan?.id, 'plan_c');
     });
   });
 }

@@ -769,7 +769,8 @@ class AthleteContextBuilder {
     Set<SportDiscipline> disciplines,
   ) {
     Activity? best;
-    double bestMetric = -1;
+    double bestDuration = -1;
+    double bestDistance = -1;
     for (final a in activities) {
       if (!disciplines.contains(a.discipline)) continue;
       final rawDur = _effectiveDurationSeconds(a);
@@ -778,11 +779,13 @@ class AthleteContextBuilder {
           (a.distanceKm.isFinite && a.distanceKm > 0 && a.distanceKm <= 1e9)
               ? a.distanceKm
               : 0.0;
-      final score = dist > 0 ? dist : (dur / 3600.0);
-      if (!score.isFinite || score <= 0) continue;
-      if (best == null || score > bestMetric) {
+      if (dur <= 0 && dist <= 0) continue;
+      if (best == null ||
+          dur > bestDuration ||
+          (dur == bestDuration && dist > bestDistance)) {
         best = a;
-        bestMetric = score;
+        bestDuration = dur;
+        bestDistance = dist;
       }
     }
     if (best == null) return null;

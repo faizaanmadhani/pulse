@@ -22,21 +22,32 @@ class _TopHudState extends State<TopHud> {
   void initState() {
     super.initState();
     _searchController = TextEditingController(text: widget.appState.searchQuery);
+    widget.appState.addListener(_syncSearchController);
   }
 
   @override
   void didUpdateWidget(covariant TopHud oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_searchController.text != widget.appState.searchQuery) {
+    if (oldWidget.appState != widget.appState) {
+      oldWidget.appState.removeListener(_syncSearchController);
+      widget.appState.addListener(_syncSearchController);
+    }
+    _syncSearchController();
+  }
+
+  void _syncSearchController() {
+    final query = widget.appState.searchQuery;
+    if (_searchController.text != query) {
       _searchController.value = TextEditingValue(
-        text: widget.appState.searchQuery,
-        selection: TextSelection.collapsed(offset: widget.appState.searchQuery.length),
+        text: query,
+        selection: TextSelection.collapsed(offset: query.length),
       );
     }
   }
 
   @override
   void dispose() {
+    widget.appState.removeListener(_syncSearchController);
     _searchController.dispose();
     super.dispose();
   }
@@ -68,12 +79,6 @@ class _TopHudState extends State<TopHud> {
   @override
   Widget build(BuildContext context) {
     final appState = widget.appState;
-    if (_searchController.text != appState.searchQuery) {
-      _searchController.value = TextEditingValue(
-        text: appState.searchQuery,
-        selection: TextSelection.collapsed(offset: appState.searchQuery.length),
-      );
-    }
 
     return Container(
       height: 52,
@@ -104,7 +109,9 @@ class _TopHudState extends State<TopHud> {
               color: appState.syncError != null ? AppColors.error : AppColors.runTertiary,
               icon: appState.isSyncing
                   ? CupertinoIcons.arrow_2_circlepath
-                  : CupertinoIcons.checkmark_circle_fill,
+                  : appState.syncError != null
+                      ? CupertinoIcons.exclamationmark_circle_fill
+                      : CupertinoIcons.checkmark_circle_fill,
             ),
 
           if (appState.availableUpdate != null) ...[

@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:pulse_training_hub/components/chatgpt_connect_dialog.dart';
 import 'package:pulse_training_hub/main.dart';
 import 'package:pulse_training_hub/models/activity.dart';
 import 'package:pulse_training_hub/models/performance_metrics.dart';
@@ -22,7 +21,7 @@ import 'package:pulse_training_hub/services/strava_auth_store.dart';
 import 'package:pulse_training_hub/services/training_plan_store.dart';
 import 'package:pulse_training_hub/state/app_state.dart';
 import 'package:pulse_training_hub/theme/app_colors.dart';
-import 'package:pulse_training_hub/utils/unit_formatter.dart';
+import 'package:pulse_training_hub/views/calendar_view.dart';
 import 'package:pulse_training_hub/views/scheduled_workout_detail_view.dart';
 import 'package:pulse_training_hub/views/training_plan_view.dart';
 
@@ -128,6 +127,18 @@ class _InMemoryTrainingPlanStore extends TrainingPlanStore {
   ]) async {
     _snapshot = TrainingPlanSnapshot(
       plan: plan,
+      messages: List<CoachMessage>.from(messages),
+    );
+    saveCount++;
+  }
+
+  @override
+  Future<void> savePlans(
+    List<TrainingPlan> plans, [
+    List<CoachMessage> messages = const [],
+  ]) async {
+    _snapshot = TrainingPlanSnapshot(
+      plans: List<TrainingPlan>.from(plans),
       messages: List<CoachMessage>.from(messages),
     );
     saveCount++;
@@ -669,25 +680,9 @@ void main() {
   });
 
   testWidgets(
-      'DeviceSyncView ChatGPT Account card renders disconnected, connected, and Disconnect clears session at 1100x750 & 1440x900',
+      'DeviceSyncView renders AI Coach Skill card with Open Training Plan button and no OAuth Connect button at 1100x750 & 1440x900',
       (WidgetTester tester) async {
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    final planStore = _InMemoryTrainingPlanStore();
-    final todayKey = PlannedWorkout.formatLocalDate(DateTime.now());
-    final plan = _buildSampleTrainingPlan(
-      todayKey: todayKey,
-      tomorrowKey: PlannedWorkout.formatLocalDate(
-          DateTime.now().add(const Duration(days: 1))),
-      nextMonthKey: PlannedWorkout.formatLocalDate(
-          DateTime.now().add(const Duration(days: 30))),
-    );
-    await planStore.save(plan, const []);
-
-    final appState = _createTestAppState(
-      chatGptAuthStore: chatGptStore,
-      trainingPlanStore: planStore,
-    );
-    await appState.restoreSession();
+    final appState = _createTestAppState();
 
     for (final viewport in const [Size(1100, 750), Size(1440, 900)]) {
       tester.view.physicalSize = viewport;
@@ -701,130 +696,18 @@ void main() {
       await tester.tap(find.text('Garmin & Devices').first);
       await tester.pumpAndSettle();
 
-      // Disconnected ChatGPT card
-      expect(find.text('ChatGPT Coach'), findsOneWidget);
-      expect(find.text('Connect ChatGPT'), findsOneWidget);
+      expect(find.text('AI Coach Skill (Any AI + Slack MCP)'), findsOneWidget);
+      expect(find.text('Skill Ready'), findsOneWidget);
+      expect(find.text('Open Training Plan'), findsOneWidget);
+      expect(find.text('Connect ChatGPT'), findsNothing);
+      expect(find.text('Sign in with ChatGPT'), findsNothing);
+      expect(tester.takeException(), isNull);
     }
 
-    // Seed connected session and restore
-    await chatGptStore.save(
-      ChatGptSession(
-        clientId: 'oaiapp_live_001',
-        accessToken: 'acc_tok',
-        refreshToken: 'ref_tok',
-        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
-        userName: 'Alex Rivera',
-        userEmail: 'alex@example.com',
-        planTier: 'plus',
-      ),
-    );
-    await appState.restoreSession();
+    await tester.tap(find.text('Open Training Plan'));
     await tester.pumpAndSettle();
-
-    expect(find.text('ChatGPT • Alex Rivera'), findsOneWidget);
-    expect(find.text('PLUS'), findsOneWidget);
-    expect(find.textContaining('alex@example.com'), findsOneWidget);
-    expect(find.textContaining('oaiapp_live_001'), findsOneWidget);
-    expect(find.text('Disconnect'), findsOneWidget);
-
-    // Disconnect clears session + store, but keeps active training plan
-    await tester.tap(find.text('Disconnect'));
-    await tester.pumpAndSettle();
-    expect(appState.isChatGptConnected, isFalse);
-    expect(await chatGptStore.load(), isNull);
-    expect(appState.activeTrainingPlan, isNotNull);
-    expect(find.text('Connect ChatGPT'), findsOneWidget);
-  });
-
-  testWidgets(
-      'ChatGptConnectDialog uses OAuth PKCE only, copies callback URL, and completes via manual code fallback',
-      (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    String? clipboardText;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        final args = call.arguments as Map<dynamic, dynamic>;
-        clipboardText = args['text'] as String?;
-      }
-      return null;
-    });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null);
-    });
-
-    final mockChatGptClient = MockClient((request) async {
-      expect(request.url.toString(), ChatGptService.tokenEndpoint);
-      expect(request.bodyFields['grant_type'], 'authorization_code');
-      expect(request.bodyFields['client_id'], 'oaiapp_test_123');
-      expect(request.bodyFields['code'], 'manual_auth_code_999');
-      expect(request.bodyFields['redirect_uri'],
-          ChatGptConnectDialog.defaultCallbackUrl);
-      return http.Response(
-        jsonEncode({
-          'access_token': 'gpt_access_1',
-          'refresh_token': 'gpt_refresh_1',
-          'id_token': _buildTestIdToken(
-            name: 'Morgan Coach',
-            email: 'morgan@example.com',
-            planTier: 'pro',
-          ),
-          'expires_in': 3600,
-        }),
-        200,
-      );
-    });
-
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    final appState = _createTestAppState(
-      chatGptService: ChatGptService(client: mockChatGptClient),
-      chatGptAuthStore: chatGptStore,
-    );
-
-    await tester.pumpWidget(PulseTrainingApp(appState: appState));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Garmin & Devices').first);
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Connect ChatGPT'));
-    await tester.pumpAndSettle();
-
-    // Verify OAuth PKCE UI and zero API key field
-    expect(find.text('Sign in with ChatGPT'), findsOneWidget);
-    expect(find.text(ChatGptConnectDialog.defaultCallbackUrl), findsOneWidget);
-    expect(find.text('Continue with ChatGPT'), findsOneWidget);
-    expect(find.text('Cancel'), findsOneWidget);
-    expect(find.textContaining('API Key'), findsNothing);
-    expect(find.textContaining('sk-'), findsNothing);
-
-    // Copy callback URL
-    await tester.tap(find.text('Copy'));
-    await tester.pumpAndSettle();
-    expect(clipboardText, ChatGptConnectDialog.defaultCallbackUrl);
-    expect(find.text('Copied'), findsOneWidget);
-
-    // Enter Client ID + manual code and submit
-    final fields = find.descendant(
-      of: find.byType(ChatGptConnectDialog),
-      matching: find.byType(TextField),
-    );
-    expect(fields, findsNWidgets(2));
-    await tester.enterText(fields.at(0), 'oaiapp_test_123');
-    await tester.enterText(fields.at(1), 'manual_auth_code_999');
-    await tester.tap(find.text('Complete Sign-In'));
-    await tester.pumpAndSettle();
-
-    expect(find.byType(ChatGptConnectDialog), findsNothing);
-    expect(appState.isChatGptConnected, isTrue);
-    expect(appState.chatGptSession?.userEmail, 'morgan@example.com');
-    expect(appState.chatGptSession?.planTier, 'pro');
-    expect(await chatGptStore.load(), isNotNull);
+    expect(appState.currentNavIndex, 2);
+    expect(find.text('Plan Your Training with Any AI'), findsOneWidget);
   });
 
   test('AppState.connectChatGpt handles loopback port 0, cancelChatGptAuth port cleanup, and mid-flight/post-timeout manual completion',
@@ -1180,7 +1063,7 @@ void main() {
       'wo_run_1',
       now.add(const Duration(days: 3)),
     );
-    expect(appState.selectedPlannedWorkout?.isSyncedToGarmin, isFalse);
+    expect(appState.selectedPlannedWorkout?.isSyncedToGarmin, isTrue);
     appState.setNavIndex(1);
     expect(appState.selectedPlannedWorkout, isNull);
   });
@@ -1291,9 +1174,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(appState.currentNavIndex, 2);
-      expect(find.text('Connect ChatGPT for AI Triathlon Coaching'),
-          findsOneWidget);
-      expect(find.text('Derived Athlete Telemetry & Zones'), findsOneWidget);
+      expect(find.text('Plan Your Training with Any AI'), findsOneWidget);
+      expect(find.text('Copy Coach Skill'), findsOneWidget);
+      expect(find.text('Slack MCP mileage auto-detection included'), findsOneWidget);
+      expect(find.text('Import Exported Plan JSON'), findsOneWidget);
     }
 
     // Apply active plan and test Dark Mode at 1100x750
@@ -1309,7 +1193,7 @@ void main() {
     appState.toggleDarkMode();
     await tester.pumpAndSettle();
 
-    expect(find.text('Oceanside 70.3 Build'), findsOneWidget);
+    expect(find.text('Oceanside 70.3 Build'), findsWidgets);
     expect(find.text('Sync Next 2 Weeks to Garmin'), findsOneWidget);
     expect(find.text('Week 1 • Base'), findsOneWidget);
 
@@ -1323,7 +1207,7 @@ void main() {
   });
 
   testWidgets(
-      'M4 TrainingPlanView Mode 1: disconnected OAuth CTA, editable derived zones, unit toggle, Reset to Derived, Coach Chat & Generate/Apply Plan at 1100x750 & 1440x900',
+      'TrainingPlanView hero Copy Coach Skill, JSON import -> preview -> Apply Plan to Calendar, Stack second plan, and Cancel Plan at 1100x750 & 1440x900',
       (WidgetTester tester) async {
     addTearDown(() => AppColors.isDark = false);
 
@@ -1332,234 +1216,22 @@ void main() {
     final tomorrowKey =
         PlannedWorkout.formatLocalDate(now.add(const Duration(days: 1)));
 
-    String? capturedCoachRequestBody;
-    String? capturedGenerateRequestBody;
-
-    final mockChatGptClient = MockClient((request) async {
-      if (request.url.toString() == ChatGptService.responsesEndpoint) {
-        final body = jsonDecode(request.body) as Map<String, dynamic>;
-        if (body.containsKey('text')) {
-          capturedGenerateRequestBody = request.body;
-          final generatedPlanJson = {
-            'id': 'plan_gen_m4',
-            'name': 'Olympic Peak Build',
-            'coachOverview':
-                'Structured 8-week Olympic build with Run Intervals, Swim Long, Zwift Bike, and <=30m Brick.',
-            'weeks': [
-              {
-                'weekNumber': 1,
-                'startDate': todayKey,
-                'phaseName': 'Base',
-                'focusSummary': 'Aerobic speed & swim CSS control',
-                'targetHours': 8.5,
-                'targetTss': 430,
-                'workouts': [
-                  {
-                    'id': 'wo_gen_run',
-                    'date': todayKey,
-                    'title': 'VO2 Track Intervals',
-                    'discipline': 'run',
-                    'archetype': 'intervals',
-                    'estimatedDurationMinutes': 50,
-                    'estimatedDistanceKm': 9.5,
-                    'estimatedTss': 68,
-                    'blocks': [
-                      {
-                        'repeatCount': 1,
-                        'step': {
-                          'kind': 'warmup',
-                          'endCondition': 'time',
-                          'endValue': 600,
-                          'targetKind': 'heartRateZone',
-                          'targetLow': 2,
-                          'targetHigh': 2,
-                        },
-                      },
-                      {
-                        'repeatCount': 4,
-                        'steps': [
-                          {
-                            'kind': 'interval',
-                            'endCondition': 'distance',
-                            'endValue': 800,
-                            'targetKind': 'paceMps',
-                            'targetLow': 3.9,
-                            'targetHigh': 4.1,
-                          },
-                          {
-                            'kind': 'recovery',
-                            'endCondition': 'time',
-                            'endValue': 90,
-                            'targetKind': 'none',
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                  {
-                    'id': 'wo_gen_brick',
-                    'date': tomorrowKey,
-                    'title': 'Sunday Olympic Brick',
-                    'discipline': 'bike',
-                    'archetype': 'brick',
-                    'estimatedDurationMinutes': 95,
-                    'estimatedTss': 85,
-                    'zwiftPrescription': {
-                      'durationMinutes': 75,
-                      'difficulty': 'Tempo',
-                      'targetTss': 65,
-                      'zwiftCategory': 'Tempo',
-                      'suggestedSearchTerms': ['SST Med', 'Tempo 75'],
-                    },
-                    'brickRunLeg': {
-                      'id': 'wo_gen_brick_run',
-                      'date': tomorrowKey,
-                      'title': 'T2 Transition Run',
-                      'discipline': 'run',
-                      'archetype': 'easy',
-                      'estimatedDurationMinutes': 25,
-                      'estimatedDistanceKm': 4.5,
-                      'blocks': [
-                        {
-                          'repeatCount': 1,
-                          'step': {
-                            'kind': 'steady',
-                            'endCondition': 'time',
-                            'endValue': 1500,
-                            'targetKind': 'heartRateZone',
-                            'targetLow': 2,
-                            'targetHigh': 3,
-                          },
-                        },
-                      ],
-                    },
-                  },
-                ],
-              },
-            ],
-          };
-          return http.Response(
-            jsonEncode({'output_text': jsonEncode(generatedPlanJson)}),
-            200,
-          );
-        }
-
-        capturedCoachRequestBody = request.body;
-        return http.Response(
-          jsonEncode({
-            'output_text':
-                'Great focus! Let us schedule Tuesday intervals and keep Saturday brick run <= 25 min.',
-          }),
-          200,
-        );
+    String? copiedSkillText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        copiedSkillText = args['text'] as String?;
       }
-      return http.Response('{}', 404);
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
     });
 
-    final authStore = _InMemoryAuthStore();
-    await authStore.save(
-      GarminSession(
-        domain: 'garmin.com',
-        oauth1Token: 'o1',
-        oauth1TokenSecret: 's1',
-        accessToken: 'o2',
-        expiresAt: DateTime.now().add(const Duration(hours: 2)),
-        consumerKey: 'ck',
-        consumerSecret: 'cs',
-      ),
-      profile: const GarminUserProfile(
-          displayName: 'alex', fullName: 'Alex Rivera'),
-    );
+    final appState = _createTestAppState();
 
-    final dataCache = _InMemoryDataCache();
-    await dataCache.save(
-      CachedTelemetrySnapshot(
-        activities: [
-          Activity(
-            id: 'act_run_seed',
-            title: 'Threshold 10K',
-            description: 'Threshold run',
-            discipline: SportDiscipline.run,
-            timestamp: now.subtract(const Duration(days: 3)),
-            formattedDate: '2026-11-20',
-            location: 'Boston, MA',
-            deviceHardware: 'Forerunner 970',
-            sensorChain: 'Wrist HR',
-            durationSeconds: 2700,
-            movingTime: '45:00',
-            elapsedTime: '45:00',
-            distanceKm: 10.0,
-            avgSpeedOrPace: '4:30 /km',
-            maxSpeedOrPace: '4:05 /km',
-            avgHr: 170,
-            maxHr: 190,
-            calories: 650,
-            elevationGainM: 35,
-            elevationLossM: 35,
-          ),
-          Activity(
-            id: 'act_swim_seed',
-            title: 'CSS Pool 1500m',
-            description: 'Swim session',
-            discipline: SportDiscipline.swim,
-            timestamp: now.subtract(const Duration(days: 2)),
-            formattedDate: '2026-11-21',
-            location: 'Pool',
-            deviceHardware: 'Forerunner 970',
-            sensorChain: 'Optical HR',
-            durationSeconds: 1500,
-            movingTime: '25:00',
-            elapsedTime: '25:00',
-            distanceKm: 1.5,
-            avgSpeedOrPace: '1:40 /100m',
-            maxSpeedOrPace: '1:30 /100m',
-            avgHr: 145,
-            maxHr: 162,
-            calories: 380,
-            elevationGainM: 0,
-            elevationLossM: 0,
-          ),
-          Activity(
-            id: 'act_bike_seed',
-            title: 'Threshold Trainer Ride',
-            description: 'Bike ride',
-            discipline: SportDiscipline.indoorBike,
-            timestamp: now.subtract(const Duration(days: 1)),
-            formattedDate: '2026-11-22',
-            location: 'Zwift',
-            deviceHardware: 'Tacx Neo',
-            sensorChain: 'Power',
-            durationSeconds: 3600,
-            movingTime: '1:00:00',
-            elapsedTime: '1:00:00',
-            distanceKm: 36.0,
-            avgSpeedOrPace: '36.0 km/h',
-            maxSpeedOrPace: '45.0 km/h',
-            avgHr: 154,
-            maxHr: 176,
-            calories: 820,
-            elevationGainM: 220,
-            elevationLossM: 220,
-            avgPowerW: 255,
-            normPowerW: 265,
-          ),
-        ],
-        connectedDevices: const [],
-        profile: const AthletePhysiologicalProfile(ctlFitness: 58.0),
-      ),
-    );
-
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    final appState = _createTestAppState(
-      garminService: GarminService(client: MockClient((_) async => http.Response('{}', 500))),
-      authStore: authStore,
-      dataCache: dataCache,
-      chatGptService: ChatGptService(client: mockChatGptClient),
-      chatGptAuthStore: chatGptStore,
-    );
-    await appState.restoreSession();
-
-    // Test disconnected OAuth CTA -> opens ChatGptConnectDialog (no API key field)
     tester.view.physicalSize = const Size(1100, 750);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1570,107 +1242,67 @@ void main() {
     await tester.tap(find.text('Training Plan').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('Connect ChatGPT for AI Triathlon Coaching'), findsOneWidget);
-    expect(find.text('Derived Athlete Telemetry & Zones'), findsOneWidget);
-    await tester.tap(find.text('Connect ChatGPT').first);
+    // Hero state assertions
+    expect(find.text('Plan Your Training with Any AI'), findsOneWidget);
+    expect(find.text('Copy Coach Skill'), findsOneWidget);
+    expect(find.text('Slack MCP Auto-Detection'), findsOneWidget);
+    expect(find.text('Connect ChatGPT'), findsNothing);
+
+    // Copy Coach Skill copies markdown containing Step 0 Slack MCP
+    await tester.tap(find.text('Copy Coach Skill'));
     await tester.pumpAndSettle();
-    expect(find.text('Sign in with ChatGPT'), findsOneWidget);
-    expect(find.textContaining('API Key'), findsNothing);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    expect(copiedSkillText, isNotNull);
+    expect(copiedSkillText, contains('Step 0'));
+    expect(copiedSkillText, contains('Slack MCP'));
+    expect(find.text('Copied!'), findsWidgets);
 
-    // Connect ChatGPT session and verify auto-derived editable zones + unit switching
-    await chatGptStore.save(
-      ChatGptSession(
-        clientId: 'oaiapp_m4',
-        accessToken: 'gpt_tok',
-        refreshToken: 'gpt_ref',
-        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
-        userName: 'Alex Rivera',
-        userEmail: 'alex@example.com',
-      ),
-    );
-    await appState.restoreSession();
-    await tester.pumpAndSettle();
-
-    expect(find.text('Connect ChatGPT for AI Triathlon Coaching'), findsNothing);
-    expect(find.text('Grounded Garmin Fitness Context'), findsOneWidget);
-
-    final derived = appState.deriveAthleteZones();
-    final derivedRunText = UnitFormatter.formatPaceOrSpeed(
-      SportDiscipline.run,
-      1000.0 / derived.runThresholdPaceSecPerKm!,
-      UnitSystem.metric,
-    ).split(' ').first;
-    expect(find.widgetWithText(TextField, derivedRunText), findsWidgets);
-
-    // Toggle to Imperial and verify pace/CSS fields re-format cleanly
-    appState.toggleUnitSystem();
-    await tester.pumpAndSettle();
-    expect(find.text('Run Threshold (/mi)'), findsOneWidget);
-    expect(find.text('Swim CSS (/100yd)'), findsOneWidget);
-
-    // Toggle back to Metric
-    appState.toggleUnitSystem();
-    await tester.pumpAndSettle();
-    expect(find.text('Run Threshold (/km)'), findsOneWidget);
-    expect(find.text('Swim CSS (/100m)'), findsOneWidget);
-
-    // Edit Run Threshold Pace & Max HR, then Reset to Derived
-    final fieldsInView = find.descendant(
+    // Invalid JSON shows inline error
+    final jsonField = find.descendant(
       of: find.byType(TrainingPlanView),
       matching: find.byType(TextField),
     );
-    // Field 0: Target Event Name, 1: Additional Notes, 2: Max HR, 3: LTHR, 4: Run Pace, 5: Swim CSS, 6: Bike FTP, 7: Chat input
-    await tester.enterText(fieldsInView.at(2), '195');
-    await tester.enterText(fieldsInView.at(4), '4:10');
+    await tester.enterText(jsonField.last, '{not valid json');
+    await tester.ensureVisible(find.text('Import & Preview Plan'));
+    await tester.tap(find.text('Import & Preview Plan'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '195'), findsOneWidget);
+    expect(appState.planError, isNotNull);
+    expect(find.text(appState.planError!), findsWidgets);
 
-    await tester.ensureVisible(find.text('Reset to Derived'));
-    await tester.tap(find.text('Reset to Derived'));
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, derived.maxHr.toString()), findsWidgets);
+    // Valid JSON import -> Preview -> Apply Plan to Calendar
+    final plan1Json = jsonEncode({
+      'id': 'plan_import_1',
+      'name': 'Olympic Peak Build',
+      'coachOverview': 'Structured 8-week Olympic build.',
+      'weeks': [
+        {
+          'weekNumber': 1,
+          'startDate': todayKey,
+          'phaseName': 'Base',
+          'focusSummary': 'Aerobic speed & swim CSS control',
+          'targetHours': 8.5,
+          'targetTss': 430,
+          'workouts': [
+            {
+              'id': 'wo_imp_run',
+              'date': todayKey,
+              'title': 'VO2 Track Intervals',
+              'discipline': 'run',
+              'archetype': 'intervals',
+              'estimatedDurationMinutes': 50,
+              'estimatedDistanceKm': 9.5,
+              'estimatedTss': 68,
+            },
+          ],
+        },
+      ],
+    });
 
-    // Select Olympic distance & Run limiter, edit zones, send Coach Chat message
-    await tester.ensureVisible(find.text('Olympic'));
-    await tester.tap(find.text('Olympic'));
-    await tester.pumpAndSettle();
-
-    await tester.ensureVisible(find.text('Run').first);
-    await tester.tap(find.text('Run').first);
-    await tester.pumpAndSettle();
-
-    await tester.enterText(fieldsInView.at(2), '192');
-    await tester.enterText(fieldsInView.at(3), '174');
-    await tester.enterText(fieldsInView.at(4), '4:20');
-    await tester.pumpAndSettle();
-
-    // Send coach chat message at 1440x900 in Dark Mode
-    tester.view.physicalSize = const Size(1440, 900);
-    appState.toggleDarkMode();
-    await tester.pumpAndSettle();
-
-    await tester.ensureVisible(find.text('Send'));
-    await tester.enterText(fieldsInView.last, 'Keep Tuesday intervals fast.');
-    await tester.tap(find.text('Send'));
-    await tester.pumpAndSettle();
-
-    expect(capturedCoachRequestBody, isNotNull);
-    expect(capturedCoachRequestBody, contains('Keep Tuesday intervals fast.'));
-    expect(
-      find.text(
-          'Great focus! Let us schedule Tuesday intervals and keep Saturday brick run <= 25 min.'),
-      findsOneWidget,
-    );
-
-    // Generate Plan -> shows Plan Preview Card -> Apply Plan to Calendar -> Mode 2
-    await tester.ensureVisible(find.text('Generate Plan'));
-    await tester.tap(find.text('Generate Plan'));
+    await tester.enterText(jsonField.last, '```json\n$plan1Json\n```');
+    await tester.ensureVisible(find.text('Import & Preview Plan'));
+    await tester.tap(find.text('Import & Preview Plan'));
     await tester.pumpAndSettle();
 
-    expect(capturedGenerateRequestBody, isNotNull);
-    expect(find.text('Generated Plan Preview'), findsOneWidget);
+    expect(find.text('Imported Plan Preview'), findsOneWidget);
     expect(find.text('Olympic Peak Build'), findsOneWidget);
     expect(find.text('Apply Plan to Calendar'), findsOneWidget);
 
@@ -1678,17 +1310,76 @@ void main() {
     await tester.tap(find.text('Apply Plan to Calendar'));
     await tester.pumpAndSettle();
 
-    // Now in Mode 2 with edited zones preserved (4:20 /km = 260 sec/km, maxHr 192, lthr 174)
-    expect(appState.activeTrainingPlan, isNotNull);
-    expect(appState.activeTrainingPlan!.config.raceDistance, 'Olympic');
-    expect(appState.activeTrainingPlan!.config.zones.maxHr, 192);
-    expect(appState.activeTrainingPlan!.config.zones.lthr, 174);
-    expect(appState.activeTrainingPlan!.config.zones.runThresholdPaceSecPerKm,
-        260.0);
-    expect(appState.activeTrainingPlan!.config.zones.hrZones, hasLength(5));
-    expect(find.text('Olympic Peak Build'), findsOneWidget);
+    expect(appState.activeTrainingPlans, hasLength(1));
+    expect(find.text('Olympic Peak Build'), findsWidgets);
     expect(find.text('Sync Next 2 Weeks to Garmin'), findsOneWidget);
     expect(find.text('Week 1 • Base'), findsOneWidget);
+
+    // Stack a second plan at 1440x900
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('+ New / Stack Plan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Back to Active Plan'), findsOneWidget);
+    expect(find.text('Stack with Existing Plans'), findsOneWidget);
+
+    final plan2Json = jsonEncode({
+      'id': 'plan_import_2',
+      'name': 'Core & Strength Block',
+      'coachOverview': '2x/week runner strength & mobility.',
+      'weeks': [
+        {
+          'weekNumber': 1,
+          'startDate': todayKey,
+          'phaseName': 'Foundation',
+          'focusSummary': 'Hip stability',
+          'targetHours': 2.0,
+          'targetTss': 90,
+          'workouts': [
+            {
+              'id': 'wo_imp_str',
+              'date': tomorrowKey,
+              'title': 'Runner Strength Session',
+              'discipline': 'strength',
+              'archetype': 'strength',
+              'estimatedDurationMinutes': 40,
+              'estimatedTss': 45,
+            },
+          ],
+        },
+      ],
+    });
+
+    final stackField = find.descendant(
+      of: find.byType(TrainingPlanView),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(stackField.last, plan2Json);
+    await tester.ensureVisible(find.text('Import & Preview Plan'));
+    await tester.tap(find.text('Import & Preview Plan'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Stack Plan to Calendar'), findsOneWidget);
+    await tester.ensureVisible(find.text('Stack Plan to Calendar'));
+    await tester.tap(find.text('Stack Plan to Calendar'));
+    await tester.pumpAndSettle();
+
+    expect(appState.activeTrainingPlans, hasLength(2));
+    expect(find.text('Core & Strength Block'), findsWidgets);
+
+    // Cancel Plan opens confirmation dialog -> confirm Cancel Plan
+    await tester.ensureVisible(find.text('Cancel Plan').first);
+    await tester.tap(find.text('Cancel Plan').first);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Cancel Plan'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(appState.activeTrainingPlans, hasLength(1));
     expect(tester.takeException(), isNull);
   });
 
@@ -1826,7 +1517,7 @@ void main() {
       await tester.tap(find.text('Training Plan').first);
       await tester.pumpAndSettle();
 
-      expect(find.text('Oceanside 70.3 Build'), findsOneWidget);
+      expect(find.text('Oceanside 70.3 Build'), findsWidgets);
       expect(find.text('Week 1 • Base'), findsOneWidget);
       expect(find.text('Saturday Endurance Brick'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1842,23 +1533,82 @@ void main() {
     expect(garminScheduleCalls, 1);
     expect(find.text('1 Synced to Watch'), findsOneWidget);
 
-    // Toggle Coach & Plan Builder and back
-    await tester.tap(find.text('Coach & Plan Builder'));
+    // Toggle + New / Stack Plan and back
+    await tester.tap(find.text('+ New / Stack Plan'));
     await tester.pumpAndSettle();
     expect(find.text('Back to Active Plan'), findsOneWidget);
     await tester.tap(find.text('Back to Active Plan'));
     await tester.pumpAndSettle();
 
-    // Adapt Remaining Plan dialog
-    await tester.tap(find.text('Adapt Remaining Plan'));
+    // Adapt Remaining Plan dialog via Copy Adapt Skill/Prompt + Paste Adapted JSON -> Import Adapted Plan
+    String? copiedAdaptPrompt;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        copiedAdaptPrompt = args['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    await tester.tap(find.text('Adapt Remaining Plan').first);
     await tester.pumpAndSettle();
-    expect(find.text('Adaptation Feedback (optional)'), findsOneWidget);
-    final dialogField = find.descendant(
+    expect(find.text('Copy Adapt Skill/Prompt'), findsOneWidget);
+    expect(find.text('Import Adapted Plan'), findsOneWidget);
+
+    final dialogFields = find.descendant(
       of: find.byType(Dialog),
       matching: find.byType(TextField),
     );
-    await tester.enterText(dialogField.first, 'Reduce tomorrow swim intensity.');
-    await tester.tap(find.text('Adapt Plan'));
+    await tester.enterText(dialogFields.first, 'Reduce tomorrow swim intensity.');
+    await tester.tap(find.text('Copy Adapt Skill/Prompt'));
+    await tester.pumpAndSettle();
+    expect(copiedAdaptPrompt, isNotNull);
+    expect(copiedAdaptPrompt, contains('Reduce tomorrow swim intensity.'));
+    expect(copiedAdaptPrompt, contains('Pulse Coach'));
+    expect(copiedAdaptPrompt, contains('IMPORTANT EXPORT FORMAT'));
+
+    final adaptedPlanJson = jsonEncode({
+      'id': 'plan_1',
+      'name': 'Oceanside 70.3 Build (Adapted)',
+      'coachOverview': 'Adapted volume after travel day.',
+      'weeks': [
+        {
+          'weekNumber': 1,
+          'startDate': todayKey,
+          'phaseName': 'Base',
+          'focusSummary': 'Adapted base week',
+          'targetHours': 7.5,
+          'targetTss': 380,
+          'workouts': [
+            {
+              'id': 'wo_run_1',
+              'date': todayKey,
+              'title': 'Threshold Cruise Intervals',
+              'discipline': 'run',
+              'archetype': 'threshold',
+              'estimatedDurationMinutes': 45,
+              'estimatedDistanceKm': 9.0,
+            },
+            {
+              'id': 'wo_adapted_swim',
+              'date': tomorrowKey,
+              'title': 'Adapted Recovery Swim',
+              'discipline': 'swim',
+              'archetype': 'easy',
+              'estimatedDurationMinutes': 35,
+              'estimatedDistanceKm': 1.5,
+            },
+          ],
+        },
+      ],
+    });
+    await tester.enterText(dialogFields.last, adaptedPlanJson);
+    await tester.tap(find.text('Import Adapted Plan'));
     await tester.pumpAndSettle();
 
     expect(find.text('Adapted Recovery Swim'), findsOneWidget);
@@ -2307,7 +2057,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
-    expect(appState.selectedPlannedWorkout!.isSyncedToGarmin, isFalse);
+    expect(appState.selectedPlannedWorkout!.isSyncedToGarmin, isTrue);
 
     // Back button returns to TrainingPlanView
     await tester.tap(
@@ -2323,209 +2073,84 @@ void main() {
   });
 
   testWidgets(
-      'M4 regression: TrainingPlanView Mode 1 handles low & partial LTHR without ArgumentError on Generate Plan and Coach Chat Send',
+      'TrainingPlanView Proactive Adaptation banner detects overdue workouts and _AdaptPlanDialog clears inline error on Cancel/reopen',
       (WidgetTester tester) async {
-    final now = DateTime.now();
-    final todayKey = PlannedWorkout.formatLocalDate(now);
-
-    int coachCalls = 0;
-    int planCalls = 0;
-    final mockChatGptClient = MockClient((request) async {
-      if (request.url.toString() == ChatGptService.responsesEndpoint) {
-        final body = jsonDecode(request.body) as Map<String, dynamic>;
-        if (body.containsKey('text')) {
-          planCalls++;
-          final generatedPlanJson = {
-            'id': 'plan_hr_reg_$planCalls',
-            'name': 'HR Boundary Plan $planCalls',
-            'coachOverview': 'Boundary HR zone check.',
-            'weeks': [
-              {
-                'weekNumber': 1,
-                'startDate': todayKey,
-                'phaseName': 'Base',
-                'focusSummary': 'Easy aerobic',
-                'targetHours': 6.0,
-                'targetTss': 300,
-                'workouts': [
-                  {
-                    'id': 'wo_hr_$planCalls',
-                    'date': todayKey,
-                    'title': 'Easy Aerobic Run',
-                    'discipline': 'run',
-                    'archetype': 'easy',
-                    'estimatedDurationMinutes': 40,
-                    'estimatedDistanceKm': 7.0,
-                  },
-                ],
-              },
-            ],
-          };
-          return http.Response(
-            jsonEncode({'output_text': jsonEncode(generatedPlanJson)}),
-            200,
-          );
-        }
-        coachCalls++;
-        return http.Response(
-          jsonEncode({'output_text': 'Coach reply #$coachCalls received.'}),
-          200,
-        );
-      }
-      return http.Response('{}', 404);
-    });
-
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    await chatGptStore.save(
-      ChatGptSession(
-        clientId: 'oaiapp_hr_reg',
-        accessToken: 'gpt_tok',
-        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
-      ),
-    );
-    final appState = _createTestAppState(
-      chatGptService: ChatGptService(client: mockChatGptClient),
-      chatGptAuthStore: chatGptStore,
-    );
-    await appState.restoreSession();
-
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(PulseTrainingApp(appState: appState));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Training Plan').first);
-    await tester.pumpAndSettle();
-
-    final fieldsInView = find.descendant(
-      of: find.byType(TrainingPlanView),
-      matching: find.byType(TextField),
-    );
-    // Field 2: Max HR, Field 3: LTHR, Field 7 (last): Coach Chat input
-    for (final (maxHr, lthr) in [(200, 120), (200, 100)]) {
-      await tester.enterText(fieldsInView.at(2), '$maxHr');
-      await tester.enterText(fieldsInView.at(3), '$lthr');
-      await tester.pumpAndSettle();
-
-      await tester.ensureVisible(find.text('Generate Plan'));
-      await tester.tap(find.text('Generate Plan'));
-      await tester.pumpAndSettle();
-
-      expect(tester.takeException(), isNull);
-      expect(find.text('Generated Plan Preview'), findsOneWidget);
-      expect(find.text('HR Boundary Plan $planCalls'), findsOneWidget);
-
-      await tester.ensureVisible(find.text('Apply Plan to Calendar'));
-      await tester.tap(find.text('Apply Plan to Calendar'));
-      await tester.pumpAndSettle();
-
-      final zones = appState.activeTrainingPlan!.config.zones;
-      expect(zones.hrZones, hasLength(5));
-      for (var i = 0; i < 5; i++) {
-        expect(zones.hrZones[i].lowBpm, lessThan(zones.hrZones[i].highBpm));
-        if (i > 0) {
-          expect(
-            zones.hrZones[i].lowBpm,
-            greaterThan(zones.hrZones[i - 1].highBpm),
-          );
-        }
-      }
-      expect(zones.hrZones.last.highBpm, lessThanOrEqualTo(maxHr));
-
-      await tester.tap(find.text('Coach & Plan Builder'));
-      await tester.pumpAndSettle();
-    }
-
-    // Coach Chat Send with empty and partial LTHR ("", "11") with Max HR = 190
-    for (final partialLthr in ['', '11']) {
-      await tester.enterText(fieldsInView.at(2), '190');
-      await tester.enterText(fieldsInView.at(3), partialLthr);
-      await tester.enterText(fieldsInView.last, 'Check zones with $partialLthr');
-      await tester.ensureVisible(find.text('Send'));
-      await tester.tap(find.text('Send'));
-      await tester.pumpAndSettle();
-
-      expect(tester.takeException(), isNull);
-      expect(find.text('Coach reply #$coachCalls received.'), findsOneWidget);
-    }
-    expect(coachCalls, 2);
-  });
-
-  testWidgets(
-      'M4 regression: _AdaptPlanDialog displays planError inline when adaptRemainingPlan fails',
-      (WidgetTester tester) async {
     final now = DateTime.now();
-    final todayKey = PlannedWorkout.formatLocalDate(now);
-    final tomorrowKey =
-        PlannedWorkout.formatLocalDate(now.add(const Duration(days: 1)));
-    final nextMonthKey =
-        PlannedWorkout.formatLocalDate(now.add(const Duration(days: 30)));
+    final yesterdayKey = PlannedWorkout.formatLocalDate(
+        DateTime(now.year, now.month, now.day - 2));
+    final tomorrowKey = PlannedWorkout.formatLocalDate(
+        DateTime(now.year, now.month, now.day + 1));
+    final nextMonthKey = PlannedWorkout.formatLocalDate(
+        DateTime(now.year, now.month, now.day + 30));
 
-    final mockChatGptClient = MockClient((request) async {
-      return http.Response(
-        jsonEncode({
-          'error': {'message': 'Upstream model temporarily unavailable'},
-        }),
-        500,
-      );
-    });
-
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    await chatGptStore.save(
-      ChatGptSession(
-        clientId: 'oaiapp_adapt_err',
-        accessToken: 'gpt_tok',
-        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
-      ),
-    );
     final planStore = _InMemoryTrainingPlanStore();
     await planStore.save(
       _buildSampleTrainingPlan(
-        todayKey: todayKey,
+        todayKey: yesterdayKey,
         tomorrowKey: tomorrowKey,
         nextMonthKey: nextMonthKey,
       ),
     );
 
-    final appState = _createTestAppState(
-      chatGptService: ChatGptService(client: mockChatGptClient),
-      chatGptAuthStore: chatGptStore,
-      trainingPlanStore: planStore,
-    );
+    final appState = _createTestAppState(trainingPlanStore: planStore);
     await appState.restoreSession();
 
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
 
     await tester.pumpWidget(PulseTrainingApp(appState: appState));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Training Plan').first);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Adapt Remaining Plan'));
+    // Proactive Adaptation banner is shown for overdue scheduled workout
+    expect(find.text('Proactive Adaptation Recommended'), findsOneWidget);
+    expect(find.text('Auto-Detected'), findsOneWidget);
+
+    await tester.tap(find.text('Adapt Remaining Plan').first);
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
 
-    await tester.tap(find.text('Adapt Plan'));
+    // Submitting invalid JSON shows inline error inside dialog
+    final dialogFields = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(dialogFields.last, '{invalid json');
+    await tester.tap(find.text('Import Adapted Plan'));
     await tester.pumpAndSettle();
 
     expect(find.byType(Dialog), findsOneWidget);
     expect(appState.planError, isNotNull);
+    final capturedError = appState.planError!;
     expect(
       find.descendant(
         of: find.byType(Dialog),
-        matching: find.text(appState.planError!),
+        matching: find.text(capturedError),
       ),
       findsOneWidget,
     );
 
+    // Cancel closes dialog and clears planError; immediate reopen has no stale error
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
+    expect(appState.planError, isNull);
+
+    await tester.tap(find.text('Adapt Remaining Plan').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(appState.planError, isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    // Dismiss hides the Proactive Adaptation banner
+    await tester.tap(find.text('Dismiss'));
+    await tester.pumpAndSettle();
+    expect(find.text('Proactive Adaptation Recommended'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -2741,7 +2366,7 @@ void main() {
   });
 
   testWidgets(
-      'M4 regression: TrainingPlanView Mode 1 renders with zero RenderFlex overflow at 1180x750, 1280x800, and 1300x750 in Light & Dark mode',
+      'TrainingPlanView hero renders with zero RenderFlex overflow at 1100x750, 1180x750, 1280x800, and 1440x900 in Light & Dark mode',
       (WidgetTester tester) async {
     addTearDown(() => AppColors.isDark = false);
     addTearDown(tester.view.resetPhysicalSize);
@@ -2750,9 +2375,10 @@ void main() {
     final appState = _createTestAppState();
 
     for (final viewport in const [
+      Size(1100, 750),
       Size(1180, 750),
       Size(1280, 800),
-      Size(1300, 750),
+      Size(1440, 900),
     ]) {
       for (final dark in const [false, true]) {
         AppColors.isDark = dark;
@@ -2766,8 +2392,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(TrainingPlanView), findsOneWidget);
-        expect(find.text('Flexible (8 Weeks)'), findsOneWidget);
-        expect(find.text('Weekly Hours Budget'), findsOneWidget);
+        expect(find.text('Plan Your Training with Any AI'), findsOneWidget);
+        expect(find.text('Copy Coach Skill'), findsOneWidget);
         expect(tester.takeException(), isNull);
       }
     }
@@ -2863,6 +2489,7 @@ void main() {
     expect(find.textContaining('Infinity'), findsNothing);
     expect(find.textContaining('NaN'), findsNothing);
 
+    await tester.ensureVisible(find.text('Non-Finite Brick Check'));
     await tester.tap(find.text('Non-Finite Brick Check'));
     await tester.pumpAndSettle();
 
@@ -2876,35 +2503,150 @@ void main() {
   });
 
   testWidgets(
-      'M4 regression: _AdaptPlanDialog Cancel after HTTP 500 clears stale planError on immediate reopen',
+      'CalendarView renders stacked plans and supports drag-and-drop rescheduling via Draggable & DragTarget',
+      (WidgetTester tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final now = DateTime.now();
+    // Pick two dates at the top of the current month so both are immediately visible
+    final sourceDay = DateTime(now.year, now.month, 1);
+    final targetDay = DateTime(now.year, now.month, 2);
+    final sourceKey = PlannedWorkout.formatLocalDate(sourceDay);
+    final targetKey = PlannedWorkout.formatLocalDate(targetDay);
+
+    final appState = _createTestAppState();
+    await appState.applyGeneratedPlan(
+      TrainingPlan(
+        id: 'cal_plan_1',
+        name: 'Marathon Build',
+        createdAt: DateTime.utc(2026, 12, 1),
+        updatedAt: DateTime.utc(2026, 12, 1),
+        config: const TrainingPlanConfig(
+          raceName: 'Spring Marathon',
+          raceDistance: 'Marathon',
+          raceDate: '2027-04-18',
+          weeklyHoursBudget: 8.0,
+          longRunDay: 'Sunday',
+          longRideDay: 'Saturday',
+          restDay: 'Friday',
+          limiterSport: 'Run',
+        ),
+        coachOverview: 'Primary marathon plan.',
+        weeks: [
+          TrainingWeek(
+            weekNumber: 1,
+            startDate: sourceKey,
+            phaseName: 'Base',
+            focusSummary: 'Aerobic base',
+            targetHours: 7.0,
+            targetTss: 320,
+            workouts: [
+              PlannedWorkout(
+                id: 'wo_cal_run',
+                date: sourceKey,
+                title: 'Tempo Run 8K',
+                discipline: SportDiscipline.run,
+                archetype: WorkoutArchetype.threshold,
+                estimatedDurationMinutes: 42,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    await appState.applyGeneratedPlan(
+      TrainingPlan(
+        id: 'cal_plan_2',
+        name: 'Core Strength Stack',
+        createdAt: DateTime.utc(2026, 12, 1),
+        updatedAt: DateTime.utc(2026, 12, 1),
+        config: const TrainingPlanConfig(
+          raceName: 'Strength',
+          raceDistance: 'Custom',
+          raceDate: '2027-04-18',
+          weeklyHoursBudget: 2.0,
+          longRunDay: 'Sunday',
+          longRideDay: 'Saturday',
+          restDay: 'Friday',
+          limiterSport: 'Strength',
+        ),
+        coachOverview: 'Stacked strength plan.',
+        weeks: [
+          TrainingWeek(
+            weekNumber: 1,
+            startDate: sourceKey,
+            phaseName: 'Foundation',
+            focusSummary: 'Core stability',
+            targetHours: 2.0,
+            targetTss: 80,
+            workouts: [
+              PlannedWorkout(
+                id: 'wo_cal_str',
+                date: sourceKey,
+                title: 'Hip & Core Mobility',
+                discipline: SportDiscipline.strength,
+                archetype: WorkoutArchetype.strength,
+                estimatedDurationMinutes: 30,
+              ),
+            ],
+          ),
+        ],
+      ),
+      stack: true,
+    );
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CalendarView(appState: appState),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Both stacked plans' workouts render in the month grid
+    expect(find.byKey(const ValueKey('calendar_planned_wo_cal_run')), findsOneWidget);
+    expect(find.byKey(const ValueKey('calendar_planned_wo_cal_str')), findsOneWidget);
+    expect(find.byType(Draggable<PlannedWorkout>), findsWidgets);
+    expect(find.byType(DragTarget<PlannedWorkout>), findsWidgets);
+
+    // Drag wo_cal_run from sourceDay to targetDay via Draggable & DragTarget
+    final dragFinder = find.byKey(const ValueKey('calendar_planned_wo_cal_run'));
+    final targetCellFinder = find.byKey(ValueKey('calendar_month_cell_$targetKey'));
+
+    final startOffset = tester.getCenter(dragFinder);
+    final endOffset = tester.getCenter(targetCellFinder);
+    final gesture = await tester.startGesture(startOffset);
+    await tester.pump();
+    await gesture.moveTo(endOffset);
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final moved = appState.allScheduledWorkouts
+        .firstWhere((w) => w.id == 'wo_cal_run');
+    expect(moved.date, targetKey);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DashboardView and ScheduledWorkoutDetailView render cleanly at 1100x750 and 1440x900 with zero overflow',
       (WidgetTester tester) async {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final now = DateTime.now();
     final todayKey = PlannedWorkout.formatLocalDate(now);
-    final tomorrowKey =
-        PlannedWorkout.formatLocalDate(now.add(const Duration(days: 1)));
-    final nextMonthKey =
-        PlannedWorkout.formatLocalDate(now.add(const Duration(days: 30)));
+    final tomorrowKey = PlannedWorkout.formatLocalDate(
+        DateTime(now.year, now.month, now.day + 1));
+    final nextMonthKey = PlannedWorkout.formatLocalDate(
+        DateTime(now.year, now.month, now.day + 30));
 
-    final mockChatGptClient = MockClient((request) async {
-      return http.Response(
-        jsonEncode({
-          'error': {'message': 'Upstream model temporarily unavailable'},
-        }),
-        500,
-      );
-    });
-
-    final chatGptStore = _InMemoryChatGptAuthStore();
-    await chatGptStore.save(
-      ChatGptSession(
-        clientId: 'oaiapp_adapt_reopen',
-        accessToken: 'gpt_tok',
-        expiresAt: DateTime.now().toUtc().add(const Duration(hours: 2)),
-      ),
-    );
     final planStore = _InMemoryTrainingPlanStore();
     await planStore.save(
       _buildSampleTrainingPlan(
@@ -2913,56 +2655,29 @@ void main() {
         nextMonthKey: nextMonthKey,
       ),
     );
-
-    final appState = _createTestAppState(
-      chatGptService: ChatGptService(client: mockChatGptClient),
-      chatGptAuthStore: chatGptStore,
-      trainingPlanStore: planStore,
-    );
+    final appState = _createTestAppState(trainingPlanStore: planStore);
     await appState.restoreSession();
 
-    tester.view.physicalSize = const Size(1280, 800);
-    tester.view.devicePixelRatio = 1.0;
+    for (final viewport in const [Size(1100, 750), Size(1440, 900)]) {
+      tester.view.physicalSize = viewport;
+      tester.view.devicePixelRatio = 1.0;
 
-    await tester.pumpWidget(PulseTrainingApp(appState: appState));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Training Plan').first);
-    await tester.pumpAndSettle();
+      // DashboardView
+      appState.selectPlannedWorkout(null);
+      appState.setNavIndex(0);
+      await tester.pumpWidget(PulseTrainingApp(appState: appState));
+      await tester.pumpAndSettle();
+      expect(find.text('Dashboard'), findsWidgets);
+      expect(tester.takeException(), isNull);
 
-    await tester.tap(find.text('Adapt Remaining Plan'));
-    await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsOneWidget);
-
-    await tester.tap(find.text('Adapt Plan'));
-    await tester.pumpAndSettle();
-    expect(appState.planError, isNotNull);
-    final capturedError = appState.planError!;
-    expect(
-      find.descendant(
-        of: find.byType(Dialog),
-        matching: find.text(capturedError),
-      ),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsNothing);
-    expect(appState.planError, isNull);
-    expect(find.text(capturedError), findsNothing);
-
-    // Immediately reopen Adapt Remaining Plan -> zero stale error banner
-    await tester.tap(find.text('Adapt Remaining Plan'));
-    await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsOneWidget);
-    expect(appState.planError, isNull);
-    expect(
-      find.descendant(
-        of: find.byType(Dialog),
-        matching: find.text(capturedError),
-      ),
-      findsNothing,
-    );
-    expect(tester.takeException(), isNull);
+      // ScheduledWorkoutDetailView
+      appState.selectPlannedWorkout(
+        appState.activeTrainingPlan!.allWorkouts.first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ScheduledWorkoutDetailView), findsOneWidget);
+      expect(find.text('Workout Details'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 }

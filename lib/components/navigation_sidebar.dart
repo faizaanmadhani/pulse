@@ -53,89 +53,98 @@ class NavigationSidebar extends StatelessWidget {
             ),
           ),
 
-          // Section: Training
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-            child: Text('Training', style: AppTypography.labelCaps),
-          ),
+          // Scrollable middle navigation & 7-day volume summary
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Section: Training
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                    child: Text('Training', style: AppTypography.labelCaps),
+                  ),
 
-          _buildNavItem(
-            index: 0,
-            icon: CupertinoIcons.square_grid_2x2,
-            selectedIcon: CupertinoIcons.square_grid_2x2_fill,
-            label: 'Dashboard',
-          ),
-          _buildNavItem(
-            index: 1,
-            icon: CupertinoIcons.calendar,
-            selectedIcon: CupertinoIcons.calendar_today,
-            label: 'Calendar',
-          ),
-          _buildNavItem(
-            index: 2,
-            icon: CupertinoIcons.sparkles,
-            selectedIcon: CupertinoIcons.sparkles,
-            label: 'Training Plan',
-          ),
-          _buildNavItem(
-            index: 3,
-            icon: CupertinoIcons.chart_bar,
-            selectedIcon: CupertinoIcons.chart_bar_fill,
-            label: 'Analytics',
-          ),
-          _buildNavItem(
-            index: 4,
-            icon: CupertinoIcons.list_bullet,
-            selectedIcon: CupertinoIcons.list_bullet,
-            label: 'Activities',
-            trailingCount: appState.isSignedIn ? appState.activities.length : null,
-          ),
-          _buildNavItem(
-            index: 5,
-            icon: CupertinoIcons.flame,
-            selectedIcon: CupertinoIcons.flame_fill,
-            label: 'Strength',
-          ),
+                  _buildNavItem(
+                    index: 0,
+                    icon: CupertinoIcons.square_grid_2x2,
+                    selectedIcon: CupertinoIcons.square_grid_2x2_fill,
+                    label: 'Dashboard',
+                  ),
+                  _buildNavItem(
+                    index: 1,
+                    icon: CupertinoIcons.calendar,
+                    selectedIcon: CupertinoIcons.calendar_today,
+                    label: 'Calendar',
+                  ),
+                  _buildNavItem(
+                    index: 2,
+                    icon: CupertinoIcons.sparkles,
+                    selectedIcon: CupertinoIcons.sparkles,
+                    label: 'Training Plan',
+                  ),
+                  _buildNavItem(
+                    index: 3,
+                    icon: CupertinoIcons.chart_bar,
+                    selectedIcon: CupertinoIcons.chart_bar_fill,
+                    label: 'Analytics',
+                  ),
+                  _buildNavItem(
+                    index: 4,
+                    icon: CupertinoIcons.list_bullet,
+                    selectedIcon: CupertinoIcons.list_bullet,
+                    label: 'Activities',
+                    trailingCount: appState.isSignedIn ? appState.activities.length : null,
+                  ),
+                  _buildNavItem(
+                    index: 5,
+                    icon: CupertinoIcons.flame,
+                    selectedIcon: CupertinoIcons.flame_fill,
+                    label: 'Strength',
+                  ),
 
-          const SizedBox(height: 12),
+                  const SizedBox(height: 12),
 
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-            child: Text('Connections', style: AppTypography.labelCaps),
-          ),
-          _buildNavItem(
-            index: 6,
-            icon: CupertinoIcons.arrow_2_circlepath,
-            selectedIcon: CupertinoIcons.arrow_2_circlepath_circle_fill,
-            label: 'Garmin & Devices',
-          ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                    child: Text('Connections', style: AppTypography.labelCaps),
+                  ),
+                  _buildNavItem(
+                    index: 6,
+                    icon: CupertinoIcons.arrow_2_circlepath,
+                    selectedIcon: CupertinoIcons.arrow_2_circlepath_circle_fill,
+                    label: 'Garmin & Devices',
+                  ),
 
-          const SizedBox(height: 18),
+                  const SizedBox(height: 18),
 
-          // 7-Day Volume Summary (Computed from real Garmin data)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-            child: Text('Last 7 Days', style: AppTypography.labelCaps),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: GridView.count(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              crossAxisCount: 2,
-              crossAxisSpacing: 6,
-              mainAxisSpacing: 6,
-              childAspectRatio: 2.05,
-              children: [
-                _buildVolumeTile('Swim', appState.swimVolume7d, AppColors.swimPrimary),
-                _buildVolumeTile('Bike', appState.bikeVolume7d, AppColors.bikeSecondary),
-                _buildVolumeTile('Run', appState.runVolume7d, AppColors.runTertiary),
-                _buildVolumeTile('Strength', appState.strengthVolume7d, AppColors.strengthViolet),
-              ],
+                  // 7-Day Volume Summary (Computed from real Garmin data)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Text('Last 7 Days', style: AppTypography.labelCaps),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: GridView.count(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      crossAxisCount: 2,
+                      crossAxisSpacing: 6,
+                      mainAxisSpacing: 6,
+                      childAspectRatio: 2.05,
+                      children: [
+                        _buildVolumeTile('Swim', appState.swimVolume7d, AppColors.swimPrimary),
+                        _buildVolumeTile('Bike', appState.bikeVolume7d, AppColors.bikeSecondary),
+                        _buildVolumeTile('Run', appState.runVolume7d, AppColors.runTertiary),
+                        _buildVolumeTile('Strength', appState.strengthVolume7d, AppColors.strengthViolet),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
             ),
           ),
-
-          const Spacer(),
 
           // Bottom Garmin Account Card
           _buildAccountFooter(context),

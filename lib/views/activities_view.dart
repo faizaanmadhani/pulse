@@ -49,7 +49,11 @@ class _ActivitiesViewState extends State<ActivitiesView> {
         (a) => a.id == selectedId,
         orElse: () => widget.appState.activities.first,
       );
-      return ActivityDetailView(activity: act, appState: widget.appState);
+      return ActivityDetailView(
+        key: ValueKey(act.id),
+        activity: act,
+        appState: widget.appState,
+      );
     }
 
     return _buildActivitiesBrowser();
@@ -566,31 +570,34 @@ class ActivityFeedCard extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (act.avgHr > 0)
-                        _footerPill(CupertinoIcons.heart_fill, '${act.avgHr} bpm', AppColors.error),
-                      if (act.avgPowerW != null &&
-                          (act.discipline == SportDiscipline.bike ||
-                              act.discipline == SportDiscipline.indoorBike))
-                        _footerPill(CupertinoIcons.bolt_fill, '${act.avgPowerW} W', AppColors.bikeSecondary),
-                      if (strava != null && strava.kudosCount > 0)
-                        _footerPill(
-                          CupertinoIcons.hand_thumbsup_fill,
-                          '${strava.kudosCount} kudos',
-                          const Color(0xFFFC4C02),
-                        ),
-                      if (strava != null && strava.commentCount > 0)
-                        _footerPill(
-                          CupertinoIcons.chat_bubble_fill,
-                          '${strava.commentCount}',
-                          AppColors.accent,
-                        ),
-                    ],
+                  Expanded(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (act.avgHr > 0)
+                          _footerPill(CupertinoIcons.heart_fill, '${act.avgHr} bpm', AppColors.error),
+                        if (act.avgPowerW != null &&
+                            (act.discipline == SportDiscipline.bike ||
+                                act.discipline == SportDiscipline.indoorBike))
+                          _footerPill(CupertinoIcons.bolt_fill, '${act.avgPowerW} W', AppColors.bikeSecondary),
+                        if (strava != null && strava.kudosCount > 0)
+                          _footerPill(
+                            CupertinoIcons.hand_thumbsup_fill,
+                            '${strava.kudosCount} kudos',
+                            const Color(0xFFFC4C02),
+                          ),
+                        if (strava != null && strava.commentCount > 0)
+                          _footerPill(
+                            CupertinoIcons.chat_bubble_fill,
+                            '${strava.commentCount}',
+                            AppColors.accent,
+                          ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

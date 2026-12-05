@@ -155,7 +155,7 @@ class GearTrackerService {
         bikeCount: acc.bikeCount,
       );
 
-      final customLimit = customMaxKm?[acc.displayName] ??
+      final customLimit =
           normalizedCustomMax[key] ??
           normalizedCustomMax[acc.id.toLowerCase()];
 

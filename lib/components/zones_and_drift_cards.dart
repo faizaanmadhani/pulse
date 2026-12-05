@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -323,8 +325,8 @@ class _ZoneBarRow extends StatelessWidget {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final maxW = constraints.maxWidth;
-                  final barW = bucket.seconds > 0
-                      ? (maxW * fraction).clamp(3.0, maxW)
+                  final barW = (bucket.seconds > 0 && maxW > 0)
+                      ? (maxW * fraction).clamp(math.min(3.0, maxW), maxW).toDouble()
                       : 0.0;
                   return Container(
                     height: isHovered ? 10 : 8,
@@ -426,7 +428,8 @@ class CardiacDriftCard extends StatelessWidget {
   }
 
   String get _formattedDecoupling {
-    final val = result.decouplingPercent;
+    final raw = result.decouplingPercent;
+    final val = raw.abs() < 0.05 ? 0.0 : raw;
     final sign = val >= 0 ? '+' : '';
     return '$sign${val.toStringAsFixed(1)}%';
   }
@@ -440,9 +443,9 @@ class CardiacDriftCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final statusColor = _statusColor;
-    final hrDelta = result.secondHalfAvgHr - result.firstHalfAvgHr;
-    final hrDeltaSign = hrDelta >= 0 ? '+' : '';
-    final hrDeltaText = '$hrDeltaSign${hrDelta.round()} bpm';
+    final hrDelta = result.secondHalfAvgHr.round() - result.firstHalfAvgHr.round();
+    final hrDeltaSign = hrDelta > 0 ? '+' : '';
+    final hrDeltaText = '$hrDeltaSign$hrDelta bpm';
 
     return MacCard(
       child: Column(

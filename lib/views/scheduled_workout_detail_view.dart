@@ -1617,7 +1617,9 @@ class _WorkoutStructureBody extends StatelessWidget {
             unit,
           );
           if (slowText == fastText) return fastText;
-          return '$fastText – $slowText';
+          final isBikeSpeed = targetWorkout.discipline == SportDiscipline.bike ||
+              targetWorkout.discipline == SportDiscipline.indoorBike;
+          return isBikeSpeed ? '$slowText – $fastText' : '$fastText – $slowText';
         }
         final single = low ?? high;
         if (single != null) {

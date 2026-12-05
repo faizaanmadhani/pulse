@@ -288,7 +288,8 @@ void main() {
       expect(loadedAct.title, equals(origAct.title));
       expect(loadedAct.description, equals(origAct.description));
       expect(loadedAct.discipline, equals(SportDiscipline.run));
-      expect(loadedAct.timestamp, equals(origAct.timestamp));
+      expect(loadedAct.timestamp, equals(origAct.timestamp.toLocal()));
+      expect(loadedAct.timestamp.isUtc, isFalse);
       expect(loadedAct.formattedDate, equals(origAct.formattedDate));
       expect(loadedAct.location, equals(origAct.location));
       expect(loadedAct.deviceHardware, equals(origAct.deviceHardware));

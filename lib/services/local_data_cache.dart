@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/material.dart';
 
 import '../models/activity.dart';
 import '../models/device_status.dart';
 import '../models/performance_metrics.dart';
 import '../models/strava_enrichment.dart';
+import '../utils/physiological_metrics.dart';
 
 /// Immutable snapshot of all locally cached telemetry and enrichment data
 /// required for instant app startup.
@@ -30,10 +34,32 @@ class CachedTelemetrySnapshot {
 /// physiology profile, and Strava enrichments to local disk for instant startup.
 class LocalDataCache {
   static const int schemaVersion = 1;
+  static final Map<String, Future<void>> _locks = {};
+  static int _tmpCounter = 0;
 
   final String? customFilePath;
 
   const LocalDataCache({this.customFilePath});
+
+  static Future<T> _synchronized<T>(
+    String path,
+    Future<T> Function() action,
+  ) async {
+    final previous = _locks[path] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _locks[path] = completer.future;
+    try {
+      try {
+        await previous;
+      } catch (_) {}
+      return await action();
+    } finally {
+      if (identical(_locks[path], completer.future)) {
+        _locks.remove(path);
+      }
+      completer.complete();
+    }
+  }
 
   File _getCacheFile() {
     if (customFilePath != null && customFilePath!.isNotEmpty) {
@@ -50,72 +76,88 @@ class LocalDataCache {
     );
   }
 
-  /// Atomically writes [snapshot] to disk via a `.tmp` file + rename and
+  /// Atomically writes [snapshot] to disk via a unique `.tmp` file + rename and
   /// restricts permissions to owner-only (`0600`) on macOS/Linux.
   Future<void> save(CachedTelemetrySnapshot snapshot) async {
     final file = _getCacheFile();
-    await file.parent.create(recursive: true);
+    await _synchronized(file.path, () async {
+      await file.parent.create(recursive: true);
 
-    final encoded = jsonEncode(_encodeSnapshot(snapshot));
-    final tmpFile = File('${file.path}.tmp');
+      final encoded = jsonEncode(_encodeSnapshot(snapshot));
+      final tmpFile = File(
+        '${file.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}.${_tmpCounter++}',
+      );
 
-    await tmpFile.writeAsString(encoded, flush: true);
-
-    if (!Platform.isWindows) {
       try {
-        await Process.run('chmod', ['600', tmpFile.path]);
-      } catch (_) {}
-    }
+        await tmpFile.writeAsString(encoded, flush: true);
 
-    await tmpFile.rename(file.path);
+        if (!Platform.isWindows) {
+          try {
+            await Process.run('chmod', ['600', tmpFile.path]);
+          } catch (_) {}
+        }
 
-    if (!Platform.isWindows) {
-      try {
-        await Process.run('chmod', ['600', file.path]);
-      } catch (_) {}
-    }
+        await tmpFile.rename(file.path);
+
+        if (!Platform.isWindows) {
+          try {
+            await Process.run('chmod', ['600', file.path]);
+          } catch (_) {}
+        }
+      } finally {
+        if (await tmpFile.exists()) {
+          try {
+            await tmpFile.delete();
+          } catch (_) {}
+        }
+      }
+    });
   }
 
   /// Reads and deserializes the cached snapshot from disk.
   /// Returns `null` if the file is missing, empty, or corrupt (never throws).
   Future<CachedTelemetrySnapshot?> load() async {
-    try {
-      final file = _getCacheFile();
-      if (!await file.exists()) return null;
+    final file = _getCacheFile();
+    return _synchronized(file.path, () async {
+      try {
+        if (!await file.exists()) return null;
 
-      final raw = await file.readAsString();
-      if (raw.trim().isEmpty) return null;
+        final raw = await file.readAsString();
+        if (raw.trim().isEmpty) return null;
 
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return null;
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return null;
 
-      final hasExpectedKey = decoded.containsKey('schemaVersion') ||
-          decoded.containsKey('activities') ||
-          decoded.containsKey('connectedDevices') ||
-          decoded.containsKey('profile') ||
-          decoded.containsKey('stravaActivities') ||
-          decoded.containsKey('stravaEnrichments') ||
-          decoded.containsKey('lastSyncedAt');
-      if (!hasExpectedKey) return null;
+        final hasExpectedKey = decoded.containsKey('schemaVersion') ||
+            decoded.containsKey('activities') ||
+            decoded.containsKey('connectedDevices') ||
+            decoded.containsKey('profile') ||
+            decoded.containsKey('stravaActivities') ||
+            decoded.containsKey('stravaEnrichments') ||
+            decoded.containsKey('lastSyncedAt');
+        if (!hasExpectedKey) return null;
 
-      return _decodeSnapshot(decoded);
-    } catch (_) {
-      return null;
-    }
+        return _decodeSnapshot(decoded);
+      } catch (_) {
+        return null;
+      }
+    });
   }
 
   /// Safely deletes the cache file (and any stale `.tmp` file) if present.
   Future<void> clear() async {
-    try {
-      final file = _getCacheFile();
-      if (await file.exists()) {
-        await file.delete();
-      }
-      final tmpFile = File('${file.path}.tmp');
-      if (await tmpFile.exists()) {
-        await tmpFile.delete();
-      }
-    } catch (_) {}
+    final file = _getCacheFile();
+    await _synchronized(file.path, () async {
+      try {
+        if (await file.exists()) {
+          await file.delete();
+        }
+        final tmpFile = File('${file.path}.tmp');
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -180,6 +222,21 @@ class LocalDataCache {
       'swolf': a.swolf,
       'gearName': a.gearName,
       'gearUsageKm': a.gearUsageKm,
+      if (a.garminHrZones != null)
+        'garminHrZones': a.garminHrZones!.map(_encodeZoneBucket).toList(),
+      if (a.garminPowerZones != null)
+        'garminPowerZones': a.garminPowerZones!.map(_encodeZoneBucket).toList(),
+    };
+  }
+
+  static Map<String, dynamic> _encodeZoneBucket(ZoneBucket z) {
+    return {
+      'zone': z.zone,
+      'label': z.label,
+      'rangeText': z.rangeText,
+      'seconds': z.seconds,
+      'percentage': z.percentage,
+      'color': z.color.value,
     };
   }
 
@@ -428,12 +485,28 @@ class LocalDataCache {
         .map(_decodeSwimIntervalSet)
         .toList();
 
+    final rawHrZones = json['garminHrZones'];
+    final List<ZoneBucket>? garminHrZones = rawHrZones is List
+        ? rawHrZones
+            .whereType<Map<String, dynamic>>()
+            .map(_decodeZoneBucket)
+            .toList()
+        : null;
+
+    final rawPowerZones = json['garminPowerZones'];
+    final List<ZoneBucket>? garminPowerZones = rawPowerZones is List
+        ? rawPowerZones
+            .whereType<Map<String, dynamic>>()
+            .map(_decodeZoneBucket)
+            .toList()
+        : null;
+
     return Activity(
       id: (json['id'] ?? '').toString(),
       title: (json['title'] as String?) ?? '',
       description: (json['description'] as String?) ?? '',
       discipline: _decodeDiscipline(json['discipline']),
-      timestamp: DateTime.parse(json['timestamp'] as String),
+      timestamp: DateTime.parse(json['timestamp'] as String).toLocal(),
       formattedDate: (json['formattedDate'] as String?) ?? '',
       location: (json['location'] as String?) ?? '',
       deviceHardware: (json['deviceHardware'] as String?) ?? '',
@@ -469,6 +542,19 @@ class LocalDataCache {
       swolf: (json['swolf'] as num?)?.toInt(),
       gearName: json['gearName'] as String?,
       gearUsageKm: (json['gearUsageKm'] as num?)?.toDouble(),
+      garminHrZones: garminHrZones,
+      garminPowerZones: garminPowerZones,
+    );
+  }
+
+  static ZoneBucket _decodeZoneBucket(Map<String, dynamic> json) {
+    return ZoneBucket(
+      zone: (json['zone'] as num?)?.toInt() ?? 1,
+      label: (json['label'] as String?) ?? '',
+      rangeText: (json['rangeText'] as String?) ?? '',
+      seconds: (json['seconds'] as num?)?.toDouble() ?? 0.0,
+      percentage: (json['percentage'] as num?)?.toDouble() ?? 0.0,
+      color: Color((json['color'] as num?)?.toInt() ?? 0xFF94A3B8),
     );
   }
 

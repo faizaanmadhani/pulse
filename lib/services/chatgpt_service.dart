@@ -1952,7 +1952,7 @@ class ChatGptService {
       if (key.trim().isEmpty) return null;
       final parsed = DateTime.tryParse(key.trim());
       if (parsed == null) return null;
-      return DateTime(parsed.year, parsed.month, parsed.day);
+      return DateTime.utc(parsed.year, parsed.month, parsed.day);
     }
 
     final existingWeeks = existingPlan.weeks;
@@ -2175,7 +2175,11 @@ class ChatGptService {
           final preservedStartDate = existingW.startDate.trim().isNotEmpty
               ? existingW.startDate
               : (startByIdx[i] != null
-                  ? PlannedWorkout.formatLocalDate(startByIdx[i]!)
+                  ? PlannedWorkout.formatLocalDate(DateTime(
+                      startByIdx[i]!.year,
+                      startByIdx[i]!.month,
+                      startByIdx[i]!.day,
+                    ))
                   : existingW.startDate);
           mergedWeeks.add(
             existingW.copyWith(
@@ -2201,7 +2205,11 @@ class ChatGptService {
           : (adaptedMeta.startDate.trim().isNotEmpty
               ? adaptedMeta.startDate
               : (startByIdx[i] != null
-                  ? PlannedWorkout.formatLocalDate(startByIdx[i]!)
+                  ? PlannedWorkout.formatLocalDate(DateTime(
+                      startByIdx[i]!.year,
+                      startByIdx[i]!.month,
+                      startByIdx[i]!.day,
+                    ))
                   : adaptedMeta.startDate));
       mergedWeeks.add(
         adaptedMeta.copyWith(
@@ -2257,8 +2265,8 @@ class ChatGptService {
     if (config.raceDate.trim().isNotEmpty) {
       final parsed = DateTime.tryParse(config.raceDate.trim());
       if (parsed != null) {
-        final startDay = DateTime(startDate.year, startDate.month, startDate.day);
-        final raceDay = DateTime(parsed.year, parsed.month, parsed.day);
+        final startDay = DateTime.utc(startDate.year, startDate.month, startDate.day);
+        final raceDay = DateTime.utc(parsed.year, parsed.month, parsed.day);
         final diffDays = raceDay.difference(startDay).inDays;
         if (diffDays > 0) {
           return ((diffDays + 6) ~/ 7).clamp(4, 24);
@@ -2285,6 +2293,7 @@ SPORTS SCIENCE & WORKOUT DESIGN RULES:
 
   String _formatConfigSummary(TrainingPlanConfig config) {
     final zones = config.zones;
+    final runSpeedMps = zones.runThresholdSpeedMps;
     final buf = StringBuffer()
       ..writeln('ATHLETE PLAN CONFIGURATION:')
       ..writeln('- Race: ${config.raceName} (${config.raceDistance})')
@@ -2300,7 +2309,7 @@ SPORTS SCIENCE & WORKOUT DESIGN RULES:
       ..writeln('- Limiter Sport: ${config.limiterSport}')
       ..writeln(
         '- Zones: MaxHR ${zones.maxHr} bpm, LTHR ${zones.lthr} bpm'
-        '${zones.runThresholdPaceSecPerKm != null ? ', Run Threshold ${zones.runThresholdPaceSecPerKm!.round()} s/km (${zones.runThresholdSpeedMps!.toStringAsFixed(2)} m/s)' : ''}'
+        '${zones.runThresholdPaceSecPerKm != null && runSpeedMps != null ? ', Run Threshold ${zones.runThresholdPaceSecPerKm!.round()} s/km (${runSpeedMps.toStringAsFixed(2)} m/s)' : ''}'
         '${zones.swimCssSecPer100m != null ? ', Swim CSS ${zones.swimCssSecPer100m!.round()} s/100m' : ''}'
         '${zones.bikeFtpWatts != null ? ', Bike FTP ${zones.bikeFtpWatts} W' : ''}',
       );

@@ -224,9 +224,13 @@ class _AnalyticsViewState extends State<AnalyticsView> {
 
     final ctlStr = p.ctlFitness != null ? p.ctlFitness!.toStringAsFixed(1) : '—';
     final atlStr = p.atlFatigue != null ? p.atlFatigue!.toStringAsFixed(1) : '—';
-    final tsbStr = p.tsbForm != null
-        ? '${p.tsbForm! >= 0 ? '+' : ''}${p.tsbForm!.toStringAsFixed(1)}'
+    final tsbVal = p.tsbForm != null ? (p.tsbForm!.abs() < 0.05 ? 0.0 : p.tsbForm!) : null;
+    final tsbStr = tsbVal != null
+        ? '${tsbVal >= 0 ? '+' : ''}${tsbVal.toStringAsFixed(1)}'
         : '—';
+    final safeCtl7dDelta = ctl7dDelta != null
+        ? (ctl7dDelta.abs() < 0.05 ? 0.0 : ctl7dDelta)
+        : null;
     final acwrStr = p.acwrRatio != null ? p.acwrRatio!.toStringAsFixed(2) : '—';
 
     final cards = [
@@ -235,8 +239,8 @@ class _AnalyticsViewState extends State<AnalyticsView> {
         title: 'Fitness (CTL)',
         value: ctlStr,
         accent: AppColors.swimPrimary,
-        badge: ctl7dDelta != null
-            ? '${ctl7dDelta >= 0 ? '+' : ''}${ctl7dDelta.toStringAsFixed(1)} (7d)'
+        badge: safeCtl7dDelta != null
+            ? '${safeCtl7dDelta >= 0 ? '+' : ''}${safeCtl7dDelta.toStringAsFixed(1)} (7d)'
             : '42d EWMA',
         miniChart: SizedBox(
           height: 34,
@@ -249,8 +253,8 @@ class _AnalyticsViewState extends State<AnalyticsView> {
           ),
         ),
         derivationLine1: '42d avg: ${avgTss42.toStringAsFixed(0)} TSS/day',
-        derivationLine2: ctl7dDelta != null
-            ? '7-day delta: ${ctl7dDelta >= 0 ? '+' : ''}${ctl7dDelta.toStringAsFixed(1)} pts'
+        derivationLine2: safeCtl7dDelta != null
+            ? '7-day delta: ${safeCtl7dDelta >= 0 ? '+' : ''}${safeCtl7dDelta.toStringAsFixed(1)} pts'
             : 'Chronic training load',
       ),
       _kpiCard(
@@ -478,7 +482,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
           AppColors.bikeSecondary,
           'ATL = 7-day Exponentially Weighted Moving Average of Daily TSS',
           'Your Acute Training Load captures short-term physiological fatigue from the last 7 days '
-              '(7-day total: ${totalTss7.round()} TSS across ${recent7Acts.length} activities). '
+              '(7-day total: ${totalTss7.round()} TSS across ${recent7Acts.length} ${recent7Acts.length == 1 ? 'activity' : 'activities'}). '
               'Spikes above CTL signal heavy training blocks that require recovery.',
         ),
       'tsb' => (
@@ -755,22 +759,32 @@ class _AnalyticsViewState extends State<AnalyticsView> {
   // ---------------------------------------------------------------------------
   List<_WeeklyVolumeBucket> _computeWeeklyVolumes() {
     final now = DateTime.now();
-    final currentMonday =
-        DateTime(now.year, now.month, now.day).subtract(Duration(days: now.weekday - 1));
+    final currentMonday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
     const numWeeks = 12;
 
     final buckets = List.generate(numWeeks, (i) {
-      final weekStart = currentMonday.subtract(Duration(days: (numWeeks - 1 - i) * 7));
+      final weekStart = DateTime(
+        currentMonday.year,
+        currentMonday.month,
+        currentMonday.day - (numWeeks - 1 - i) * 7,
+      );
       return _WeeklyVolumeBucket(weekStart: weekStart);
     });
 
     final earliest = buckets.first.weekStart;
-    final latestEnd = currentMonday.add(const Duration(days: 7));
+    final earliestUtc = DateTime.utc(earliest.year, earliest.month, earliest.day);
+    final latestEnd = DateTime(
+      currentMonday.year,
+      currentMonday.month,
+      currentMonday.day + 7,
+    );
 
     for (final act in widget.appState.activities) {
-      final t = DateTime(act.timestamp.year, act.timestamp.month, act.timestamp.day);
+      final localTs = act.timestamp.toLocal();
+      final t = DateTime(localTs.year, localTs.month, localTs.day);
       if (t.isBefore(earliest) || !t.isBefore(latestEnd)) continue;
-      final weekIdx = t.difference(earliest).inDays ~/ 7;
+      final weekIdx =
+          DateTime.utc(t.year, t.month, t.day).difference(earliestUtc).inDays ~/ 7;
       if (weekIdx < 0 || weekIdx >= numWeeks) continue;
 
       final b = buckets[weekIdx];
@@ -889,7 +903,8 @@ class _AnalyticsViewState extends State<AnalyticsView> {
           .where((a) => a.distanceKm >= minKm && a.distanceKm <= maxKm && a.durationSeconds > 0)
           .toList();
       if (matching.isEmpty) return null;
-      matching.sort((a, b) => a.durationSeconds.compareTo(b.durationSeconds));
+      matching.sort((a, b) =>
+          (a.durationSeconds / a.distanceKm).compareTo(b.durationSeconds / b.distanceKm));
       return matching.first;
     }
 
@@ -939,7 +954,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
         value: pr5k != null ? _formatDurationClock(pr5k.durationSeconds) : '—',
         subtext: pr5k != null
             ? '${UnitFormatter.formatDistance(pr5k.distanceKm, unit, decimals: 2)} • ${UnitFormatter.formatPaceFromDistanceAndDuration(SportDiscipline.run, pr5k.distanceKm, pr5k.durationSeconds, unit)}'
-            : 'No 4.8–5.5 km run synced',
+            : 'No ${UnitFormatter.convertDistance(4.8, unit).toStringAsFixed(1)}–${UnitFormatter.formatDistance(5.5, unit, decimals: 1)} run synced',
         activity: pr5k,
         color: AppColors.runTertiary,
       ),
@@ -949,7 +964,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
         value: pr10k != null ? _formatDurationClock(pr10k.durationSeconds) : '—',
         subtext: pr10k != null
             ? '${UnitFormatter.formatDistance(pr10k.distanceKm, unit, decimals: 2)} • ${UnitFormatter.formatPaceFromDistanceAndDuration(SportDiscipline.run, pr10k.distanceKm, pr10k.durationSeconds, unit)}'
-            : 'No 9.7–10.6 km run synced',
+            : 'No ${UnitFormatter.convertDistance(9.7, unit).toStringAsFixed(1)}–${UnitFormatter.formatDistance(10.6, unit, decimals: 1)} run synced',
         activity: pr10k,
         color: AppColors.runTertiary,
       ),
@@ -959,7 +974,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
         value: prHalf != null ? _formatDurationClock(prHalf.durationSeconds) : '—',
         subtext: prHalf != null
             ? '${UnitFormatter.formatDistance(prHalf.distanceKm, unit, decimals: 2)} • ${UnitFormatter.formatPaceFromDistanceAndDuration(SportDiscipline.run, prHalf.distanceKm, prHalf.durationSeconds, unit)}'
-            : 'No 20.5–22 km run synced',
+            : 'No ${UnitFormatter.convertDistance(20.5, unit).toStringAsFixed(1)}–${UnitFormatter.formatDistance(22.0, unit, decimals: 1)} run synced',
         activity: prHalf,
         color: AppColors.runTertiary,
       ),
@@ -1495,10 +1510,12 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     final source = aerobic.length >= 2 ? aerobic : matching;
     source.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
+    final isImperial = widget.appState.unitSystem == UnitSystem.imperial;
     final recent = source.length > 30 ? source.sublist(source.length - 30) : source;
     return recent.map((a) {
       final speedKmh = a.distanceKm / (a.durationSeconds / 3600.0);
-      final efficiency = (speedKmh / a.avgHr) * 100.0;
+      final displaySpeed = isImperial ? speedKmh * UnitFormatter.kmToMiles : speedKmh;
+      final efficiency = (displaySpeed / a.avgHr) * 100.0;
       return _EfficiencyPoint(
         activity: a,
         efficiency: efficiency,
@@ -1519,7 +1536,8 @@ class _AnalyticsViewState extends State<AnalyticsView> {
       final secondAvg =
           pts.skip(pts.length - half).fold<double>(0, (s, p) => s + p.efficiency) / half;
       if (firstAvg > 0) {
-        trendPct = ((secondAvg - firstAvg) / firstAvg) * 100.0;
+        final raw = ((secondAvg - firstAvg) / firstAvg) * 100.0;
+        trendPct = raw.abs() < 0.05 ? 0.0 : raw;
       }
     }
 
@@ -1679,7 +1697,7 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                       Text(
                         totalKm > 0
                             ? UnitFormatter.formatDistance(totalKm, unit, discipline: discipline)
-                            : '${list.length} sessions',
+                            : '${list.length} ${list.length == 1 ? 'session' : 'sessions'}',
                         style: AppTypography.telemetryLg,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -2060,7 +2078,7 @@ class _InteractiveWeeklyVolumeChartState extends State<_InteractiveWeeklyVolumeC
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '${DateFormat('MMM d').format(hovered.weekStart)} – ${DateFormat('MMM d').format(hovered.weekStart.add(const Duration(days: 6)))}',
+                              '${DateFormat('MMM d').format(hovered.weekStart)} – ${DateFormat('MMM d').format(DateTime(hovered.weekStart.year, hovered.weekStart.month, hovered.weekStart.day + 6))}',
                               style: AppTypography.bodySm.copyWith(
                                 fontWeight: FontWeight.w600,
                                 color: AppColors.onSurface,
@@ -2069,8 +2087,8 @@ class _InteractiveWeeklyVolumeChartState extends State<_InteractiveWeeklyVolumeC
                             const SizedBox(height: 2),
                             Text(
                               widget.showHours
-                                  ? '${hovered.totalHrs.toStringAsFixed(1)} hrs • ${hovered.sessions} sessions'
-                                  : '${UnitFormatter.formatDistance(hovered.totalKm, widget.unitSystem)} • ${hovered.sessions} sessions',
+                                  ? '${hovered.totalHrs.toStringAsFixed(1)} hrs • ${hovered.sessions} ${hovered.sessions == 1 ? 'session' : 'sessions'}'
+                                  : '${UnitFormatter.formatDistance(hovered.totalKm, widget.unitSystem)} • ${hovered.sessions} ${hovered.sessions == 1 ? 'session' : 'sessions'}',
                               style: AppTypography.telemetrySm.copyWith(
                                 fontWeight: FontWeight.w700,
                                 color: AppColors.onSurface,

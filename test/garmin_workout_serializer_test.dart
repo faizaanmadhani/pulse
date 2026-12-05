@@ -1,13 +1,19 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:pulse_training_hub/models/activity.dart';
 import 'package:pulse_training_hub/models/training_plan.dart';
+import 'package:pulse_training_hub/services/chatgpt_auth_store.dart';
 import 'package:pulse_training_hub/services/garmin_auth_store.dart';
 import 'package:pulse_training_hub/services/garmin_service.dart';
 import 'package:pulse_training_hub/services/garmin_workout_serializer.dart';
+import 'package:pulse_training_hub/services/local_data_cache.dart';
+import 'package:pulse_training_hub/services/strava_auth_store.dart';
+import 'package:pulse_training_hub/services/training_plan_store.dart';
+import 'package:pulse_training_hub/state/app_state.dart';
 
 GarminSession _fakeGarminSession({String domain = 'garmin.com'}) => GarminSession(
       oauth1Token: 'o1_tok',
@@ -867,4 +873,471 @@ void main() {
       expect(steps[1]['zoneNumber'], 2);
     });
   });
+
+  group('AppState end-to-end Garmin sync, reschedule & cancel (MockClient)', () {
+    Future<AppState> createSyncedAppState({
+      required http.Client client,
+      required Directory tempDir,
+      bool signedIn = true,
+    }) async {
+      final authStore = _MemGarminAuthStore();
+      if (signedIn) {
+        await authStore.save(
+          _fakeGarminSession(),
+          profile: const GarminUserProfile(
+            displayName: 'runner',
+            fullName: 'Test Runner',
+          ),
+        );
+      }
+      final state = AppState(
+        garminService: GarminService(client: client),
+        authStore: authStore,
+        dataCache: _MemDataCache(),
+        stravaStore: _MemStravaAuthStore(),
+        chatGptAuthStore: _MemChatGptAuthStore(),
+        trainingPlanStore: TrainingPlanStore(
+          customFilePath: '${tempDir.path}/training_plan.json',
+        ),
+        autoRestoreSession: false,
+      );
+      await state.restoreSession();
+      return state;
+    }
+
+    TrainingPlan buildPlan({
+      required String id,
+      required String name,
+      required List<PlannedWorkout> workouts,
+    }) {
+      final now = DateTime.now().toUtc();
+      return TrainingPlan(
+        id: id,
+        name: name,
+        createdAt: now,
+        updatedAt: now,
+        coachOverview: 'Test plan overview',
+        config: const TrainingPlanConfig(
+          raceName: 'Test 70.3',
+          raceDistance: '70.3',
+          raceDate: '2027-06-01',
+          weeklyHoursBudget: 8.0,
+          longRunDay: 'Sunday',
+          longRideDay: 'Saturday',
+          restDay: 'Monday',
+          limiterSport: 'Swim',
+          zones: AthleteZonesSnapshot(),
+        ),
+        weeks: [
+          TrainingWeek(
+            weekNumber: 1,
+            startDate: workouts.first.date,
+            phaseName: 'Build',
+            focusSummary: 'Key sessions',
+            targetHours: 8.0,
+            targetTss: 350,
+            workouts: workouts,
+          ),
+        ],
+      );
+    }
+
+    test('reschedulePlannedWorkout deletes old Garmin schedule and re-schedules on newDate (incl. Brick)',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('garmin_resched_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final requests = <String>[];
+      final scheduleDates = <String>[];
+      final mockClient = MockClient((request) async {
+        if (request.url.path.startsWith('/workout-service/')) {
+          requests.add('${request.method} ${request.url.path}');
+        }
+        if (request.method == 'DELETE' &&
+            request.url.path == '/workout-service/schedule/sched_old_1') {
+          return http.Response('', 204);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/workout-service/schedule/gw_brick_1') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          scheduleDates.add(body['date'] as String);
+          return http.Response(
+            jsonEncode({'workoutScheduleId': 'sched_new_2'}),
+            200,
+          );
+        }
+        return http.Response('Unexpected ${request.method} ${request.url}', 500);
+      });
+
+      final state = await createSyncedAppState(
+        client: mockClient,
+        tempDir: tempDir,
+      );
+
+      final syncedAt = DateTime.utc(2026, 11, 20, 10);
+      final brick = PlannedWorkout(
+        id: 'brick_synced',
+        date: '2026-11-28',
+        title: 'Brick Session',
+        discipline: SportDiscipline.bike,
+        archetype: WorkoutArchetype.brick,
+        estimatedDurationMinutes: 90,
+        garminWorkoutId: 'gw_brick_1',
+        garminScheduleId: 'sched_old_1',
+        garminSyncedAt: syncedAt,
+        brickRunLeg: PlannedWorkout(
+          id: 'brick_synced_run',
+          date: '2026-11-28',
+          title: 'T2 Run',
+          discipline: SportDiscipline.run,
+          archetype: WorkoutArchetype.easy,
+          estimatedDurationMinutes: 20,
+          garminWorkoutId: 'gw_brick_1',
+          garminScheduleId: 'sched_old_1',
+          garminSyncedAt: syncedAt,
+        ),
+      );
+
+      await state.applyGeneratedPlan(
+        buildPlan(id: 'p_resched', name: '70.3', workouts: [brick]),
+      );
+
+      await state.reschedulePlannedWorkout(
+        'brick_synced',
+        DateTime(2026, 11, 30),
+      );
+
+      expect(requests, [
+        'DELETE /workout-service/schedule/sched_old_1',
+        'POST /workout-service/schedule/gw_brick_1',
+      ]);
+      expect(scheduleDates, ['2026-11-30']);
+      expect(state.planError, isNull);
+
+      final updated = state.activeTrainingPlan!.allWorkouts.first;
+      expect(updated.date, '2026-11-30');
+      expect(updated.garminWorkoutId, 'gw_brick_1');
+      expect(updated.garminScheduleId, 'sched_new_2');
+      expect(updated.garminSyncedAt, isNotNull);
+      expect(updated.garminSyncedAt!.isAfter(syncedAt), isTrue);
+      expect(updated.brickRunLeg?.date, '2026-11-30');
+      expect(updated.brickRunLeg?.garminScheduleId, 'sched_new_2');
+    });
+
+    test('reschedulePlannedWorkout clears stale Garmin metadata and sets planError when signed out or API fails',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('garmin_resched_err_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      // Case 1: Signed out
+      final signedOutState = await createSyncedAppState(
+        client: MockClient((_) async => http.Response('Unexpected', 500)),
+        tempDir: tempDir,
+        signedIn: false,
+      );
+      await signedOutState.applyGeneratedPlan(
+        buildPlan(
+          id: 'p_out',
+          name: 'Out',
+          workouts: [
+            PlannedWorkout(
+              id: 'w_out',
+              date: '2026-11-28',
+              title: 'Tempo Run',
+              discipline: SportDiscipline.run,
+              archetype: WorkoutArchetype.threshold,
+              estimatedDurationMinutes: 45,
+              garminWorkoutId: 'gw_out',
+              garminScheduleId: 'sched_out',
+              garminSyncedAt: DateTime.utc(2026, 11, 20),
+            ),
+          ],
+        ),
+      );
+      await signedOutState.reschedulePlannedWorkout(
+        'w_out',
+        DateTime(2026, 11, 29),
+      );
+      expect(signedOutState.planError, contains('not signed in'));
+      final outWorkout = signedOutState.activeTrainingPlan!.allWorkouts.first;
+      expect(outWorkout.date, '2026-11-29');
+      expect(outWorkout.garminScheduleId, isNull);
+      expect(outWorkout.garminWorkoutId, isNull);
+      expect(outWorkout.isSyncedToGarmin, isFalse);
+
+      // Case 2: Signed in, but Garmin schedule POST fails with 500
+      final failingClient = MockClient((request) async {
+        if (request.method == 'DELETE') return http.Response('', 204);
+        return http.Response('Server Error', 500);
+      });
+      final failingState = await createSyncedAppState(
+        client: failingClient,
+        tempDir: tempDir,
+      );
+      await failingState.applyGeneratedPlan(
+        buildPlan(
+          id: 'p_fail',
+          name: 'Fail',
+          workouts: [
+            PlannedWorkout(
+              id: 'w_fail',
+              date: '2026-11-28',
+              title: 'Easy Run',
+              discipline: SportDiscipline.run,
+              archetype: WorkoutArchetype.easy,
+              estimatedDurationMinutes: 40,
+              garminWorkoutId: 'gw_fail',
+              garminScheduleId: 'sched_fail',
+              garminSyncedAt: DateTime.utc(2026, 11, 20),
+            ),
+          ],
+        ),
+      );
+      await failingState.reschedulePlannedWorkout(
+        'w_fail',
+        DateTime(2026, 11, 30),
+      );
+      expect(failingState.planError, contains('reschedule failed'));
+      final failWorkout = failingState.activeTrainingPlan!.allWorkouts.first;
+      expect(failWorkout.date, '2026-11-30');
+      expect(failWorkout.garminScheduleId, isNull);
+      expect(failWorkout.isSyncedToGarmin, isFalse);
+    });
+
+    test('cancelTrainingPlan best-effort deletes future Garmin-scheduled workouts and skips past ones',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('garmin_cancel_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final deletedPaths = <String>[];
+      final mockClient = MockClient((request) async {
+        if (request.method == 'DELETE') {
+          deletedPaths.add(request.url.path);
+          // Even if one fails with 500, cancelTrainingPlan must still succeed
+          if (request.url.path.contains('sched_future_2')) {
+            return http.Response('Server Error', 500);
+          }
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 200);
+      });
+
+      final state = await createSyncedAppState(
+        client: mockClient,
+        tempDir: tempDir,
+      );
+
+      final now = DateTime.now();
+      final yesterday = PlannedWorkout.formatLocalDate(
+        now.subtract(const Duration(days: 1)),
+      );
+      final tomorrow = PlannedWorkout.formatLocalDate(
+        now.add(const Duration(days: 1)),
+      );
+      final nextWeek = PlannedWorkout.formatLocalDate(
+        now.add(const Duration(days: 7)),
+      );
+
+      final plan = buildPlan(
+        id: 'plan_cancel_1',
+        name: 'Cancel Test Plan',
+        workouts: [
+          PlannedWorkout(
+            id: 'w_past',
+            date: yesterday,
+            title: 'Past Run',
+            discipline: SportDiscipline.run,
+            archetype: WorkoutArchetype.easy,
+            estimatedDurationMinutes: 30,
+            garminWorkoutId: 'gw_past',
+            garminScheduleId: 'sched_past',
+          ),
+          PlannedWorkout(
+            id: 'w_future_1',
+            date: tomorrow,
+            title: 'Future Swim',
+            discipline: SportDiscipline.swim,
+            archetype: WorkoutArchetype.threshold,
+            estimatedDurationMinutes: 45,
+            garminWorkoutId: 'gw_future_1',
+            garminScheduleId: 'sched_future_1',
+          ),
+          PlannedWorkout(
+            id: 'w_future_2',
+            date: nextWeek,
+            title: 'Future Brick',
+            discipline: SportDiscipline.bike,
+            archetype: WorkoutArchetype.brick,
+            estimatedDurationMinutes: 80,
+            brickRunLeg: PlannedWorkout(
+              id: 'w_future_2_run',
+              date: nextWeek,
+              title: 'T2 Run',
+              discipline: SportDiscipline.run,
+              archetype: WorkoutArchetype.easy,
+              estimatedDurationMinutes: 20,
+              garminWorkoutId: 'gw_future_2',
+              garminScheduleId: 'sched_future_2',
+            ),
+          ),
+        ],
+      );
+
+      await state.applyGeneratedPlan(plan);
+      await state.cancelTrainingPlan('plan_cancel_1');
+
+      expect(state.activeTrainingPlans, isEmpty);
+      expect(deletedPaths, isNot(contains('/workout-service/schedule/sched_past')));
+      expect(deletedPaths, isNot(contains('/workout-service/workout/gw_past')));
+      expect(
+        deletedPaths,
+        containsAllInOrder([
+          '/workout-service/schedule/sched_future_1',
+          '/workout-service/workout/gw_future_1',
+          '/workout-service/schedule/sched_future_2',
+        ]),
+      );
+    });
+
+    test('syncUpcomingWorkoutsToGarmin syncs Run/Swim/Brick across stacked plans, skips Zwift & synced, surfaces summary',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('garmin_stack_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      int created = 0;
+      final pushedNames = <String>[];
+      final mockClient = MockClient((request) async {
+        if (request.method == 'POST' &&
+            request.url.path == '/workout-service/workout') {
+          created++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          pushedNames.add(body['workoutName'] as String);
+          return http.Response(jsonEncode({'workoutId': 'gw_$created'}), 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path.startsWith('/workout-service/schedule/')) {
+          return http.Response(
+            jsonEncode({'workoutScheduleId': 'gs_$created'}),
+            200,
+          );
+        }
+        return http.Response('Unexpected', 500);
+      });
+
+      final state = await createSyncedAppState(
+        client: mockClient,
+        tempDir: tempDir,
+      );
+
+      final now = DateTime.now();
+      final tomorrow = PlannedWorkout.formatLocalDate(
+        now.add(const Duration(days: 1)),
+      );
+      final day2 = PlannedWorkout.formatLocalDate(
+        now.add(const Duration(days: 2)),
+      );
+
+      await state.applyGeneratedPlan(
+        buildPlan(
+          id: 'stack_a',
+          name: 'Run Plan',
+          workouts: [
+            PlannedWorkout(
+              id: 'sa_run',
+              date: tomorrow,
+              title: 'Stacked Run',
+              discipline: SportDiscipline.run,
+              archetype: WorkoutArchetype.intervals,
+              estimatedDurationMinutes: 45,
+            ),
+            PlannedWorkout(
+              id: 'sa_zwift',
+              date: day2,
+              title: 'Zwift Sweet Spot',
+              discipline: SportDiscipline.indoorBike,
+              archetype: WorkoutArchetype.zwiftRide,
+              estimatedDurationMinutes: 60,
+            ),
+          ],
+        ),
+      );
+      await state.addStackedPlan(
+        buildPlan(
+          id: 'stack_b',
+          name: 'Swim Plan',
+          workouts: [
+            PlannedWorkout(
+              id: 'sb_swim',
+              date: tomorrow,
+              title: 'Stacked Swim',
+              discipline: SportDiscipline.swim,
+              archetype: WorkoutArchetype.long,
+              estimatedDurationMinutes: 50,
+            ),
+            PlannedWorkout(
+              id: 'sb_already',
+              date: day2,
+              title: 'Already Synced Run',
+              discipline: SportDiscipline.run,
+              archetype: WorkoutArchetype.easy,
+              estimatedDurationMinutes: 30,
+              garminWorkoutId: 'gw_existing',
+              garminScheduleId: 'gs_existing',
+            ),
+          ],
+        ),
+      );
+
+      final count = await state.syncUpcomingWorkoutsToGarmin(days: 14);
+      expect(count, 2);
+      expect(pushedNames, ['Stacked Run', 'Stacked Swim']);
+      expect(state.planError, isNull);
+      expect(state.garminSyncStatus, 'Synced 2 workouts to Garmin Connect.');
+    });
+  });
+}
+
+class _MemGarminAuthStore extends GarminAuthStore {
+  GarminSession? _session;
+  GarminUserProfile? _profile;
+
+  @override
+  Future<void> save(GarminSession session, {GarminUserProfile? profile}) async {
+    _session = session;
+    if (profile != null) _profile = profile;
+  }
+
+  @override
+  Future<({GarminSession session, GarminUserProfile? profile})?> load() async {
+    if (_session == null) return null;
+    return (session: _session!, profile: _profile);
+  }
+
+  @override
+  Future<void> clear() async {
+    _session = null;
+    _profile = null;
+  }
+}
+
+class _MemDataCache extends LocalDataCache {
+  @override
+  Future<CachedTelemetrySnapshot?> load() async => null;
+
+  @override
+  Future<void> save(CachedTelemetrySnapshot snapshot) async {}
+
+  @override
+  Future<void> clear() async {}
+}
+
+class _MemStravaAuthStore extends StravaAuthStore {
+  @override
+  Future<StravaSession?> load() async => null;
+}
+
+class _MemChatGptAuthStore extends ChatGptAuthStore {
+  @override
+  Future<ChatGptSession?> load() async => null;
 }

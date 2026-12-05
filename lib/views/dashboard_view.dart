@@ -340,7 +340,10 @@ class DashboardView extends StatelessWidget {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          Text('days', style: AppTypography.bodySm.copyWith(fontSize: 10)),
+                          Text(
+                            target.daysRemaining == 1 ? 'day' : 'days',
+                            style: AppTypography.bodySm.copyWith(fontSize: 10),
+                          ),
                         ],
                       ),
                     ],
@@ -363,6 +366,9 @@ class DashboardView extends StatelessWidget {
       'Building' => AppColors.bikeSecondary,
       _ => AppColors.outline,
     };
+
+    final displayTsb =
+        p.tsbForm != null ? (p.tsbForm!.abs() < 0.5 ? 0.0 : p.tsbForm!) : null;
 
     return MacCard(
       padding: const EdgeInsets.all(16),
@@ -390,11 +396,11 @@ class DashboardView extends StatelessWidget {
                   ],
                 ),
               ),
-              if (p.tsbForm != null)
+              if (displayTsb != null)
                 Text(
-                  'Form ${p.tsbForm! >= 0 ? '+' : ''}${p.tsbForm!.toStringAsFixed(0)}',
+                  'Form ${displayTsb >= 0 ? '+' : ''}${displayTsb.toStringAsFixed(0)}',
                   style: AppTypography.telemetrySm.copyWith(
-                    color: p.tsbForm! >= 0 ? AppColors.runTertiary : AppColors.bikeSecondary,
+                    color: displayTsb >= 0 ? AppColors.runTertiary : AppColors.bikeSecondary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -660,7 +666,7 @@ class DashboardView extends StatelessWidget {
       color: AppColors.runTertiary,
       volume7d: appState.runVolume7d,
       stat30d: appState.isSignedIn
-          ? '30d: ${UnitFormatter.formatDistance(runs.fold<double>(0, (s, a) => s + a.distanceKm), unit)} • ${runs.length} runs'
+          ? '30d: ${UnitFormatter.formatDistance(runs.fold<double>(0, (s, a) => s + a.distanceKm), unit)} • ${runs.length} ${runs.length == 1 ? 'run' : 'runs'}'
           : '7d & 30d road / trail runs',
       meta: appState.isSignedIn
           ? '${UnitFormatter.formatElevation(runs.fold<double>(0, (s, a) => s + a.elevationGainM), unit)} elev'
@@ -674,7 +680,7 @@ class DashboardView extends StatelessWidget {
       color: AppColors.bikeSecondary,
       volume7d: appState.bikeVolume7d,
       stat30d: appState.isSignedIn
-          ? '30d: ${UnitFormatter.formatDistance(bikes.fold<double>(0, (s, a) => s + a.distanceKm), unit)} • ${bikes.length} rides'
+          ? '30d: ${UnitFormatter.formatDistance(bikes.fold<double>(0, (s, a) => s + a.distanceKm), unit)} • ${bikes.length} ${bikes.length == 1 ? 'ride' : 'rides'}'
           : '7d & 30d road / indoor trainer',
       meta: appState.isSignedIn
           ? '${UnitFormatter.formatElevation(bikes.fold<double>(0, (s, a) => s + a.elevationGainM), unit)} elev'
@@ -688,7 +694,7 @@ class DashboardView extends StatelessWidget {
       color: AppColors.swimPrimary,
       volume7d: appState.swimVolume7d,
       stat30d: appState.isSignedIn
-          ? '30d: ${UnitFormatter.formatDistance(swims.fold<double>(0, (s, a) => s + a.distanceKm), unit, discipline: SportDiscipline.swim)} • ${swims.length} sessions'
+          ? '30d: ${UnitFormatter.formatDistance(swims.fold<double>(0, (s, a) => s + a.distanceKm), unit, discipline: SportDiscipline.swim)} • ${swims.length} ${swims.length == 1 ? 'session' : 'sessions'}'
           : '7d & 30d pool / open water',
       meta: appState.isSignedIn ? fmtDuration(swims) : '—',
       onTap: () => appState.setNavIndex(4),
@@ -700,7 +706,7 @@ class DashboardView extends StatelessWidget {
       color: AppColors.strengthViolet,
       volume7d: appState.strengthVolume7d,
       stat30d: appState.isSignedIn
-          ? '30d: ${fmtDuration(strengths)} • ${strengths.length} workouts'
+          ? '30d: ${fmtDuration(strengths)} • ${strengths.length} ${strengths.length == 1 ? 'workout' : 'workouts'}'
           : '7d & 30d strength & mobility',
       meta: appState.isSignedIn
           ? '${strengths.fold<int>(0, (s, a) => s + a.calories)} kcal'
@@ -812,12 +818,14 @@ class DashboardView extends StatelessWidget {
     final dayLabels = <String>[];
 
     for (int i = 13; i >= 0; i--) {
-      final day = today.subtract(Duration(days: i));
+      final day = DateTime(today.year, today.month, today.day - i);
       final km = appState.activities
-          .where((a) =>
-              a.timestamp.year == day.year &&
-              a.timestamp.month == day.month &&
-              a.timestamp.day == day.day)
+          .where((a) {
+            final ts = a.timestamp.toLocal();
+            return ts.year == day.year &&
+                ts.month == day.month &&
+                ts.day == day.day;
+          })
           .fold<double>(0, (sum, a) => sum + a.distanceKm);
       dailyKm.add(km);
       dayLabels.add(DateFormat('MMM d').format(day));
@@ -1031,14 +1039,13 @@ class DashboardView extends StatelessWidget {
 
   ({PlannedWorkout workout, bool isToday, DateTime date, int sameDayCount})?
       _selectTodayOrUpNextWorkout() {
-    final plan = appState.activeTrainingPlan;
-    if (plan == null) return null;
+    final all = appState.allScheduledWorkouts;
+    if (all.isEmpty) return null;
 
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
     final candidates = <({int index, PlannedWorkout workout, DateTime date})>[];
-    final all = plan.allWorkouts;
     for (var i = 0; i < all.length; i++) {
       final w = all[i];
       if (w.status == WorkoutStatus.skipped) continue;

@@ -1,11 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
-import '../components/chatgpt_connect_dialog.dart';
 import '../components/macos_ui.dart';
 import '../models/activity.dart';
 import '../models/training_plan.dart';
@@ -13,6 +10,7 @@ import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../utils/athlete_context_builder.dart';
+import '../utils/coach_skill_prompt.dart';
 import '../utils/unit_formatter.dart';
 
 class TrainingPlanView extends StatefulWidget {
@@ -25,166 +23,43 @@ class TrainingPlanView extends StatefulWidget {
 }
 
 class _TrainingPlanViewState extends State<TrainingPlanView> {
-  static const List<String> _raceDistances = [
-    'Sprint',
-    'Olympic',
-    '70.3',
-    '140.6',
-    'Marathon',
-    'Custom',
-  ];
-  static const List<String> _daysOfWeek = [
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-    'Sunday',
-  ];
-  static const List<String> _limiterSports = [
-    'Swim',
-    'Bike',
-    'Run',
-    'None',
-  ];
-  static const List<String> _hrZoneLabels = [
-    'Recovery',
-    'Aerobic',
-    'Tempo',
-    'Threshold',
-    'VO2 Max',
-  ];
-
   AppState get appState => widget.appState;
 
-  late final TextEditingController _raceNameController;
-  late final TextEditingController _customDistanceController;
-  late final TextEditingController _additionalNotesController;
-  late final TextEditingController _maxHrController;
-  late final TextEditingController _lthrController;
-  late final TextEditingController _runPaceController;
-  late final TextEditingController _swimCssController;
-  late final TextEditingController _bikeFtpController;
-  late final TextEditingController _chatInputController;
   late final TextEditingController _importJsonController;
-  late final ScrollController _chatScrollController;
 
-  String _raceDistance = '70.3';
-  String _raceDate = '';
-  double _weeklyHoursBudget = 8.0;
-  String _longRunDay = 'Sunday';
-  String _longRideDay = 'Saturday';
-  String _restDay = 'Friday';
-  String _limiterSport = 'Swim';
-
-  bool _showBuilderMode = false;
-  bool _isZonesDirty = false;
-  bool _seededFromPlan = false;
-  late UnitSystem _lastUnitSystem;
-  late AthleteZonesSnapshot _baseZones;
-  double? _canonicalRunPaceSecPerKm;
-  double? _canonicalSwimCssSecPer100m;
-
-  String? _formValidationError;
+  bool _showHeroImport = false;
+  bool _skillCopied = false;
+  bool _showSkillPreview = false;
+  bool _stackOnImport = true;
   TrainingPlan? _draftPreviewPlan;
-  bool _promptCopied = false;
-  bool _showPromptPreview = false;
+  String? _localError;
+
   final Set<int> _expandedWeeks = <int>{};
+  final Set<String> _dismissedAdaptationBannerPlanIds = <String>{};
   String? _expandedWeeksPlanId;
 
   @override
   void initState() {
     super.initState();
-    _lastUnitSystem = appState.unitSystem;
-    _raceNameController = TextEditingController(text: 'Target Triathlon');
-    _customDistanceController = TextEditingController();
-    _additionalNotesController = TextEditingController();
-    _maxHrController = TextEditingController();
-    _lthrController = TextEditingController();
-    _runPaceController = TextEditingController();
-    _swimCssController = TextEditingController();
-    _bikeFtpController = TextEditingController();
-    _chatInputController = TextEditingController();
     _importJsonController = TextEditingController();
-    _chatScrollController = ScrollController();
-
     final plan = appState.activeTrainingPlan;
     if (plan != null) {
-      _populateFromConfig(plan.config);
-      _seededFromPlan = true;
       _syncExpandedWeeksForPlan(plan);
-    } else {
-      _applyDerivedZones(appState.deriveAthleteZones());
     }
   }
 
   @override
   void didUpdateWidget(covariant TrainingPlanView oldWidget) {
     super.didUpdateWidget(oldWidget);
-
-    if (appState.unitSystem != _lastUnitSystem) {
-      // Preserve valid typed pace/CSS under the previous unit before switching.
-      final prevRun = _parsePaceInputToCanonical(
-        _runPaceController.text,
-        unit: _lastUnitSystem,
-        isSwim: false,
-      );
-      if (_runPaceController.text.trim().isEmpty) {
-        _canonicalRunPaceSecPerKm = null;
-      } else if (prevRun != null) {
-        _canonicalRunPaceSecPerKm = prevRun;
-      }
-
-      final prevSwim = _parsePaceInputToCanonical(
-        _swimCssController.text,
-        unit: _lastUnitSystem,
-        isSwim: true,
-      );
-      if (_swimCssController.text.trim().isEmpty) {
-        _canonicalSwimCssSecPer100m = null;
-      } else if (prevSwim != null) {
-        _canonicalSwimCssSecPer100m = prevSwim;
-      }
-
-      _lastUnitSystem = appState.unitSystem;
-      _runPaceController.text =
-          _formatCanonicalPace(_canonicalRunPaceSecPerKm, isSwim: false);
-      _swimCssController.text =
-          _formatCanonicalPace(_canonicalSwimCssSecPer100m, isSwim: true);
-    }
-
     final plan = appState.activeTrainingPlan;
     if (plan != null) {
       _syncExpandedWeeksForPlan(plan);
-      if (!_seededFromPlan && !_showBuilderMode && !_isZonesDirty) {
-        _populateFromConfig(plan.config);
-        _seededFromPlan = true;
-      }
-    } else {
-      _seededFromPlan = false;
-      if (!_isZonesDirty) {
-        final latestDerived = appState.deriveAthleteZones();
-        if (!_zonesEqual(_baseZones, latestDerived)) {
-          _applyDerivedZones(latestDerived);
-        }
-      }
     }
   }
 
   @override
   void dispose() {
-    _raceNameController.dispose();
-    _customDistanceController.dispose();
-    _additionalNotesController.dispose();
-    _maxHrController.dispose();
-    _lthrController.dispose();
-    _runPaceController.dispose();
-    _swimCssController.dispose();
-    _bikeFtpController.dispose();
-    _chatInputController.dispose();
     _importJsonController.dispose();
-    _chatScrollController.dispose();
     super.dispose();
   }
 
@@ -208,159 +83,81 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     }
   }
 
-  void _populateFromConfig(TrainingPlanConfig config) {
-    _raceNameController.text =
-        config.raceName.trim().isNotEmpty ? config.raceName : 'Target Triathlon';
-    if (_raceDistances.contains(config.raceDistance) &&
-        config.raceDistance != 'Custom') {
-      _raceDistance = config.raceDistance;
-      _customDistanceController.text = '';
-    } else {
-      _raceDistance = 'Custom';
-      _customDistanceController.text = config.raceDistance;
-    }
-    _raceDate = config.raceDate;
-    _weeklyHoursBudget = config.weeklyHoursBudget.isFinite
-        ? config.weeklyHoursBudget.clamp(2.0, 30.0).toDouble()
+  TrainingPlanConfig _buildDefaultImportConfig(
+    AthleteZonesSnapshot zones,
+    AthleteContext athleteContext,
+  ) {
+    final baseHours = athleteContext.avgWeeklyHours4w.isFinite &&
+            athleteContext.avgWeeklyHours4w >= 2.0
+        ? athleteContext.avgWeeklyHours4w.clamp(2.0, 25.0).toDouble()
         : 8.0;
-    _longRunDay = _daysOfWeek.contains(config.longRunDay)
-        ? config.longRunDay
-        : 'Sunday';
-    _longRideDay = _daysOfWeek.contains(config.longRideDay)
-        ? config.longRideDay
-        : 'Saturday';
-    _restDay =
-        _daysOfWeek.contains(config.restDay) ? config.restDay : 'Friday';
-    _limiterSport = _limiterSports.contains(config.limiterSport)
-        ? config.limiterSport
-        : 'None';
-    _additionalNotesController.text = config.additionalNotes ?? '';
-    _applyDerivedZones(config.zones);
-  }
-
-  void _applyDerivedZones(AthleteZonesSnapshot zones) {
-    _baseZones = zones;
-    _canonicalRunPaceSecPerKm = zones.runThresholdPaceSecPerKm;
-    _canonicalSwimCssSecPer100m = zones.swimCssSecPer100m;
-    _maxHrController.text = zones.maxHr.toString();
-    _lthrController.text = zones.lthr.toString();
-    _runPaceController.text =
-        _formatCanonicalPace(_canonicalRunPaceSecPerKm, isSwim: false);
-    _swimCssController.text =
-        _formatCanonicalPace(_canonicalSwimCssSecPer100m, isSwim: true);
-    _bikeFtpController.text =
-        zones.bikeFtpWatts != null ? zones.bikeFtpWatts.toString() : '';
-  }
-
-  void _handleResetToDerived() {
-    setState(() {
-      _isZonesDirty = false;
-      _formValidationError = null;
-      _applyDerivedZones(appState.deriveAthleteZones());
-    });
-  }
-
-  bool _zonesEqual(AthleteZonesSnapshot a, AthleteZonesSnapshot b) {
-    return a.maxHr == b.maxHr &&
-        a.lthr == b.lthr &&
-        a.runThresholdPaceSecPerKm == b.runThresholdPaceSecPerKm &&
-        a.swimCssSecPer100m == b.swimCssSecPer100m &&
-        a.bikeFtpWatts == b.bikeFtpWatts;
+    return TrainingPlanConfig(
+      raceName: 'AI Coach Plan',
+      raceDistance: 'Custom',
+      raceDate: '',
+      weeklyHoursBudget: baseHours,
+      longRunDay: 'Sunday',
+      longRideDay: 'Saturday',
+      restDay: 'Friday',
+      limiterSport: 'None',
+      zones: zones,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final plan = appState.activeTrainingPlan;
+    final plans = appState.activeTrainingPlans;
+    final activePlan = appState.activeTrainingPlan;
     final zones = appState.deriveAthleteZones();
     final athleteContext = appState.deriveAthleteContext();
-    final showBuilder = plan == null || _showBuilderMode;
+    final showHero = activePlan == null || _showHeroImport;
+    final errorMessage = _localError ?? appState.planError;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!appState.isChatGptConnected) ...[
-            _buildChatGptBanner(context),
+          if (errorMessage != null) ...[
+            _buildErrorBanner(errorMessage),
             const SizedBox(height: 16),
           ],
-          if (appState.planError != null) ...[
-            _buildErrorBanner(appState.planError!),
+          if (plans.isNotEmpty) ...[
+            _buildStackedPlansBar(
+              context,
+              plans: plans,
+              activePlan: activePlan,
+              showingHero: showHero,
+            ),
             const SizedBox(height: 16),
           ],
-          if (showBuilder)
-            _buildMode1BuilderAndCoach(
+          if (showHero) ...[
+            _buildCoachSkillHeroWorkspace(
               context,
               derivedZones: zones,
               athleteContext: athleteContext,
-              hasActivePlan: plan != null,
-            )
-          else
-            _buildMode2ActivePlanOverview(
+              hasExistingPlans: plans.isNotEmpty,
+            ),
+            if (_draftPreviewPlan != null) ...[
+              const SizedBox(height: 16),
+              _buildPlanPreviewCard(
+                _draftPreviewPlan!,
+                hasExistingPlans: plans.isNotEmpty,
+              ),
+            ],
+            const SizedBox(height: 16),
+            _buildGarminContextStrip(
+              zones,
+              athleteContext: athleteContext,
+            ),
+          ] else ...[
+            _buildActivePlanOverview(
               context,
-              plan: plan,
+              plan: activePlan,
               derivedZones: zones,
               athleteContext: athleteContext,
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChatGptBanner(BuildContext context) {
-    return MacCard(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 12,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: ChatGptConnectDialog.chatGptTeal.withOpacity(0.14),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(
-                  CupertinoIcons.sparkles,
-                  size: 20,
-                  color: ChatGptConnectDialog.chatGptTeal,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Connect ChatGPT for AI Triathlon Coaching',
-                        style: AppTypography.headlineMd,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Sign in with ChatGPT (OAuth 2.0 + PKCE) to build, adapt, and push personalized Swim, Bike, Run & Brick plans to your Garmin watch.',
-                        style: AppTypography.bodySm,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          MacPushButton(
-            label: 'Connect ChatGPT',
-            icon: CupertinoIcons.sparkles,
-            isPrimary: true,
-            onPressed: () => showChatGptConnectDialog(context, appState),
-          ),
+          ],
         ],
       ),
     );
@@ -391,7 +188,10 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
           const SizedBox(width: 8),
           MacPushButton(
             label: 'Dismiss',
-            onPressed: appState.clearPlanError,
+            onPressed: () {
+              setState(() => _localError = null);
+              appState.clearPlanError();
+            },
           ),
         ],
       ),
@@ -399,661 +199,385 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
   }
 
   // ---------------------------------------------------------------------------
-  // Mode 1: Plan Builder / AI Coach
+  // Stacked Plans Companion Bar
   // ---------------------------------------------------------------------------
 
-  Widget _buildMode1BuilderAndCoach(
+  Widget _buildStackedPlansBar(
     BuildContext context, {
-    required AthleteZonesSnapshot derivedZones,
-    required AthleteContext athleteContext,
-    required bool hasActivePlan,
+    required List<TrainingPlan> plans,
+    required TrainingPlan? activePlan,
+    required bool showingHero,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (hasActivePlan) ...[
-          MacCard(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      CupertinoIcons.sparkles,
-                      size: 16,
-                      color: ChatGptConnectDialog.chatGptTeal,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Coach & Plan Builder',
-                      style: AppTypography.headlineMd,
-                    ),
-                  ],
-                ),
-                MacPushButton(
-                  label: 'Back to Active Plan',
-                  icon: CupertinoIcons.chevron_back,
-                  onPressed: () {
-                    setState(() {
-                      _showBuilderMode = false;
-                      _formValidationError = null;
-                      _draftPreviewPlan = null;
-                    });
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-        ],
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 900;
-            final leftPane = _buildSetupAndZonesPane(context, derivedZones);
-            final rightPane = _buildCoachChatAndPreviewPane(
-              context,
-              derivedZones: derivedZones,
-              athleteContext: athleteContext,
-            );
-
-            if (isWide) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 6, child: leftPane),
-                  const SizedBox(width: 16),
-                  Expanded(flex: 5, child: rightPane),
-                ],
-              );
-            }
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                leftPane,
-                const SizedBox(height: 16),
-                rightPane,
-              ],
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSetupAndZonesPane(
-    BuildContext context,
-    AthleteZonesSnapshot derivedZones,
-  ) {
-    final unit = appState.unitSystem;
-    final runUnitLabel = UnitFormatter.paceUnitLabel(unit, isSwim: false);
-    final swimUnitLabel = UnitFormatter.paceUnitLabel(unit, isSwim: true);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        MacCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    CupertinoIcons.slider_horizontal_3,
-                    size: 16,
-                    color: AppColors.accent,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Plan Setup & Schedule',
-                      style: AppTypography.headlineMd,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text('Target Event Name', style: AppTypography.headlineSm),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _raceNameController,
-                style: AppTypography.bodyLg,
-                decoration: _inputDecoration('Target Triathlon'),
-              ),
-              const SizedBox(height: 14),
-              Text('Goal Race / Distance', style: AppTypography.headlineSm),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _raceDistances.map((dist) {
-                  final selected = _raceDistance == dist;
-                  return _choiceChip(
-                    label: dist,
-                    selected: selected,
-                    onTap: () => setState(() => _raceDistance = dist),
-                  );
-                }).toList(),
-              ),
-              if (_raceDistance == 'Custom') ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _customDistanceController,
-                  style: AppTypography.bodyLg,
-                  decoration:
-                      _inputDecoration('e.g. 50K Ultra or Gravel Century'),
-                ),
-              ],
-              const SizedBox(height: 14),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final isTwoCol = constraints.maxWidth >= 580;
-                  final dateField = Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Target Race Date', style: AppTypography.headlineSm),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          MacPushButton(
-                            label: _raceDate.isNotEmpty
-                                ? _raceDate
-                                : 'Flexible (8 Weeks)',
-                            icon: CupertinoIcons.calendar,
-                            onPressed: () => _pickRaceDate(context),
-                          ),
-                          if (_raceDate.isNotEmpty)
-                            MacPushButton(
-                              label: 'Flexible',
-                              onPressed: () => setState(() => _raceDate = ''),
-                            ),
-                        ],
-                      ),
-                    ],
-                  );
-
-                  final hoursField = Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          Text(
-                            'Weekly Hours Budget',
-                            style: AppTypography.headlineSm,
-                          ),
-                          Text(
-                            '${_weeklyHoursBudget.toStringAsFixed(1)} hrs/wk',
-                            style: AppTypography.telemetryMd.copyWith(
-                              color: AppColors.accent,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Slider(
-                        value: _weeklyHoursBudget.clamp(2.0, 25.0),
-                        min: 2.0,
-                        max: 25.0,
-                        divisions: 46,
-                        activeColor: AppColors.accent,
-                        onChanged: (v) {
-                          setState(() {
-                            _weeklyHoursBudget =
-                                (v * 2).roundToDouble() / 2.0;
-                          });
-                        },
-                      ),
-                    ],
-                  );
-
-                  if (isTwoCol) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: dateField),
-                        const SizedBox(width: 14),
-                        Expanded(child: hoursField),
-                      ],
-                    );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      dateField,
-                      const SizedBox(height: 12),
-                      hoursField,
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final threeCol = constraints.maxWidth >= 460;
-                  final longRun = _dayDropdown(
-                    label: 'Long Run Day',
-                    value: _longRunDay,
-                    onChanged: (v) {
-                      if (v != null) setState(() => _longRunDay = v);
-                    },
-                  );
-                  final longRide = _dayDropdown(
-                    label: 'Long Ride Day',
-                    value: _longRideDay,
-                    onChanged: (v) {
-                      if (v != null) setState(() => _longRideDay = v);
-                    },
-                  );
-                  final restDay = _dayDropdown(
-                    label: 'Rest Day',
-                    value: _restDay,
-                    onChanged: (v) {
-                      if (v != null) setState(() => _restDay = v);
-                    },
-                  );
-
-                  if (threeCol) {
-                    return Row(
-                      children: [
-                        Expanded(child: longRun),
-                        const SizedBox(width: 10),
-                        Expanded(child: longRide),
-                        const SizedBox(width: 10),
-                        Expanded(child: restDay),
-                      ],
-                    );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      longRun,
-                      const SizedBox(height: 10),
-                      longRide,
-                      const SizedBox(height: 10),
-                      restDay,
-                    ],
-                  );
-                },
-              ),
-              const SizedBox(height: 14),
-              Text('Limiter / Priority Sport', style: AppTypography.headlineSm),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _limiterSports.map((sport) {
-                  return _choiceChip(
-                    label: sport,
-                    selected: _limiterSport == sport,
-                    onTap: () => setState(() => _limiterSport = sport),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Additional Coach Notes (optional)',
-                style: AppTypography.headlineSm,
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _additionalNotesController,
-                maxLines: 2,
-                style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
-                decoration: _inputDecoration(
-                  'e.g. Pool access Mon/Wed/Fri, Zwift trainer indoors Tue/Thu',
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        MacCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  Text(
-                    'Derived Athlete Telemetry & Zones',
-                    style: AppTypography.headlineMd,
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      MacStatusBadge(
-                        label: appState.isSignedIn ? 'Garmin Ready' : 'Defaults',
-                        color: appState.isSignedIn
-                            ? AppColors.runTertiary
-                            : AppColors.outline,
-                      ),
-                      MacPushButton(
-                        label: 'Reset to Derived',
-                        icon: CupertinoIcons.arrow_counterclockwise,
-                        onPressed: _handleResetToDerived,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Auto-derived from Garmin history. Edit any threshold below before generating your plan.',
-                style: AppTypography.bodySm,
-              ),
-              const SizedBox(height: 12),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final twoCol = constraints.maxWidth >= 420;
-                  final fields = [
-                    _zoneField(
-                      label: 'Max HR (bpm)',
-                      controller: _maxHrController,
-                      hint: '${derivedZones.maxHr}',
-                    ),
-                    _zoneField(
-                      label: 'LTHR (bpm)',
-                      controller: _lthrController,
-                      hint: '${derivedZones.lthr}',
-                    ),
-                    _zoneField(
-                      label: 'Run Threshold ($runUnitLabel)',
-                      controller: _runPaceController,
-                      hint: 'e.g. 4:30',
-                    ),
-                    _zoneField(
-                      label: 'Swim CSS ($swimUnitLabel)',
-                      controller: _swimCssController,
-                      hint: 'e.g. 1:45',
-                    ),
-                    _zoneField(
-                      label: 'Bike FTP (W)',
-                      controller: _bikeFtpController,
-                      hint: 'Optional',
-                    ),
-                  ];
-
-                  if (twoCol) {
-                    return Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(child: fields[0]),
-                            const SizedBox(width: 10),
-                            Expanded(child: fields[1]),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(child: fields[2]),
-                            const SizedBox(width: 10),
-                            Expanded(child: fields[3]),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(child: fields[4]),
-                            const SizedBox(width: 10),
-                            const Expanded(child: SizedBox.shrink()),
-                          ],
-                        ),
-                      ],
-                    );
-                  }
-
-                  return Column(
-                    children: [
-                      for (var i = 0; i < fields.length; i++) ...[
-                        fields[i],
-                        if (i < fields.length - 1) const SizedBox(height: 10),
-                      ],
-                    ],
-                  );
-                },
-              ),
-              if (_formValidationError != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: AppColors.errorContainer,
-                    borderRadius: BorderRadius.circular(7),
-                    border:
-                        Border.all(color: AppColors.error.withOpacity(0.32)),
-                  ),
-                  child: Text(
-                    _formValidationError!,
-                    style: AppTypography.bodySm.copyWith(color: AppColors.error),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  MacPushButton(
-                    label: appState.isGeneratingPlan
-                        ? 'Generating Plan…'
-                        : 'Generate Plan',
-                    icon: CupertinoIcons.sparkles,
-                    isPrimary: true,
-                    isLoading: appState.isGeneratingPlan,
-                    onPressed: appState.isGeneratingPlan
-                        ? null
-                        : () => _handleGeneratePlan(context),
-                  ),
-                  if (!appState.isChatGptConnected)
-                    Text(
-                      'Connects ChatGPT via OAuth before generating.',
-                      style: AppTypography.bodySm,
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCoachChatAndPreviewPane(
-    BuildContext context, {
-    required AthleteZonesSnapshot derivedZones,
-    required AthleteContext athleteContext,
-  }) {
-    final unit = appState.unitSystem;
-    final runPace = derivedZones.runThresholdPaceSecPerKm;
-    final swimCss = derivedZones.swimCssSecPer100m;
-    final runPaceText = runPace != null && runPace.isFinite && runPace > 0
-        ? UnitFormatter.formatPaceOrSpeed(
-            SportDiscipline.run,
-            1000.0 / runPace,
-            unit,
-          )
-        : '—';
-    final swimCssText = swimCss != null && swimCss.isFinite && swimCss > 0
-        ? UnitFormatter.formatPaceOrSpeed(
-            SportDiscipline.swim,
-            100.0 / swimCss,
-            unit,
-          )
-        : '—';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Grounded Athlete Telemetry Summary Card
-        MacCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    CupertinoIcons.waveform_path_ecg,
-                    size: 16,
-                    color: AppColors.accent,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Grounded Garmin Fitness Context',
-                      style: AppTypography.headlineMd,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _metricTile(
-                    'CTL / ATL / TSB',
-                    '${athleteContext.ctl != null && athleteContext.ctl!.isFinite ? athleteContext.ctl!.toStringAsFixed(0) : '—'} / '
-                        '${athleteContext.atl != null && athleteContext.atl!.isFinite ? athleteContext.atl!.toStringAsFixed(0) : '—'} / '
-                        '${athleteContext.tsb != null && athleteContext.tsb!.isFinite ? athleteContext.tsb!.toStringAsFixed(0) : '—'}',
-                    AppColors.accent,
-                  ),
-                  _metricTile(
-                    '4w / 12w Volume',
-                    '${athleteContext.avgWeeklyHours4w.isFinite ? athleteContext.avgWeeklyHours4w.toStringAsFixed(1) : '0.0'}h / '
-                        '${athleteContext.avgWeeklyHours12w.isFinite ? athleteContext.avgWeeklyHours12w.toStringAsFixed(1) : '0.0'}h',
-                    AppColors.runTertiary,
-                  ),
-                  _metricTile(
-                    'Run / Swim / FTP',
-                    '$runPaceText • $swimCssText • '
-                        '${derivedZones.bikeFtpWatts != null ? '${derivedZones.bikeFtpWatts}W' : '—'}',
-                    AppColors.swimPrimary,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        if (_draftPreviewPlan != null) ...[
-          const SizedBox(height: 16),
-          _buildPlanPreviewCard(_draftPreviewPlan!),
-        ],
-        const SizedBox(height: 16),
-        _buildManualImportCard(context),
-        const SizedBox(height: 16),
-        _buildCoachChatCard(context),
-      ],
-    );
-  }
-
-  Widget _buildManualImportCard(BuildContext context) {
-    final quickConfig = _tryBuildConfigQuietly();
-    final previewPrompt = quickConfig == null
-        ? null
-        : appState.buildCopyablePlanPrompt(
-            quickConfig,
-            extraNotes: _additionalNotesController.text.trim(),
-          );
-
     return MacCard(
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 6,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    CupertinoIcons.doc_on_clipboard,
+                  Icon(
+                    CupertinoIcons.layers_alt_fill,
                     size: 16,
-                    color: ChatGptConnectDialog.chatGptTeal,
+                    color: AppColors.accent,
                   ),
                   const SizedBox(width: 8),
+                  Text(
+                    'Active Training Plans',
+                    style: AppTypography.headlineMd,
+                  ),
+                  const SizedBox(width: 8),
+                  MacStatusBadge(
+                    label: '${plans.length} ${plans.length == 1 ? 'Plan' : 'Plans'}',
+                    color: AppColors.accent,
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (showingHero && activePlan != null)
+                    MacPushButton(
+                      label: 'Back to Active Plan',
+                      icon: CupertinoIcons.chevron_back,
+                      onPressed: () {
+                        setState(() {
+                          _showHeroImport = false;
+                          _draftPreviewPlan = null;
+                          _localError = null;
+                        });
+                      },
+                    )
+                  else
+                    MacPushButton(
+                      label: '+ New / Stack Plan',
+                      icon: CupertinoIcons.plus,
+                      isPrimary: true,
+                      onPressed: () {
+                        setState(() {
+                          _showHeroImport = true;
+                          _stackOnImport = true;
+                          _localError = null;
+                        });
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const spacing = 10.0;
+              final cols = constraints.maxWidth >= 920
+                  ? 3
+                  : (constraints.maxWidth >= 560 ? 2 : 1);
+              final cardWidth =
+                  (constraints.maxWidth - spacing * (cols - 1)) / cols;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: plans.map((p) {
+                  final isSelected = activePlan?.id == p.id && !showingHero;
+                  return SizedBox(
+                    width: cardWidth,
+                    child: _buildStackedPlanCard(
+                      context,
+                      plan: p,
+                      isSelected: isSelected,
+                    ),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStackedPlanCard(
+    BuildContext context, {
+    required TrainingPlan plan,
+    required bool isSelected,
+  }) {
+    final allWorkouts = plan.allWorkouts;
+    final nonRest =
+        allWorkouts.where((w) => w.archetype != WorkoutArchetype.rest).toList();
+    final completed =
+        nonRest.where((w) => w.status == WorkoutStatus.completed).length;
+    final adherenceVals = nonRest
+        .where((w) => w.status == WorkoutStatus.completed)
+        .map((w) => w.adherencePercent)
+        .whereType<double>()
+        .where((v) => v.isFinite)
+        .toList();
+    final avgCompliance = adherenceVals.isNotEmpty
+        ? adherenceVals.reduce((a, b) => a + b) / adherenceVals.length
+        : (nonRest.isNotEmpty ? (completed / nonRest.length) * 100.0 : null);
+
+    return InkWell(
+      onTap: () {
+        appState.selectActivePlan(plan.id);
+        setState(() {
+          _showHeroImport = false;
+          _draftPreviewPlan = null;
+          _localError = null;
+        });
+      },
+      borderRadius: BorderRadius.circular(9),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppColors.accent.withOpacity(AppColors.isDark ? 0.16 : 0.08)
+              : AppColors.surfaceLowest,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: isSelected ? AppColors.accent : AppColors.borderDivider,
+            width: isSelected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    plan.name,
+                    style: AppTypography.headlineSm.copyWith(
+                      color: isSelected ? AppColors.accent : AppColors.onSurface,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (isSelected)
+                  MacStatusBadge(
+                    label: 'Viewing',
+                    color: AppColors.accent,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                MacStatusBadge(
+                  label: '${plan.weeks.length} Weeks',
+                  color: AppColors.swimPrimary,
+                ),
+                MacStatusBadge(
+                  label: '$completed/${nonRest.length} Done',
+                  color: AppColors.runTertiary,
+                ),
+                if (avgCompliance != null && avgCompliance.isFinite)
+                  MacStatusBadge(
+                    label: '${avgCompliance.round()}% Compliance',
+                    color: avgCompliance >= 80
+                        ? AppColors.runTertiary
+                        : AppColors.bikeSecondary,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                MacPushButton(
+                  label: 'Cancel Plan',
+                  icon: CupertinoIcons.trash,
+                  isDestructive: true,
+                  onPressed: () => _confirmCancelPlan(context, plan),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmCancelPlan(
+    BuildContext context,
+    TrainingPlan plan,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfaceContainer,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: AppColors.borderSubtle),
+        ),
+        title: Text('Cancel "${plan.name}"?', style: AppTypography.headlineMd),
+        content: Text(
+          'This removes the plan and its uncompleted workouts from your Pulse schedule. Any already synced Garmin workouts remain on Garmin Connect unless removed.',
+          style: AppTypography.bodyMd,
+        ),
+        actions: [
+          MacPushButton(
+            label: 'Keep Plan',
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          MacPushButton(
+            label: 'Cancel Plan',
+            isDestructive: true,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await appState.cancelTrainingPlan(plan.id);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Hero Workspace: Copyable AI Coach Skill + JSON Import (~65-70% focus)
+  // ---------------------------------------------------------------------------
+
+  Widget _buildCoachSkillHeroWorkspace(
+    BuildContext context, {
+    required AthleteZonesSnapshot derivedZones,
+    required AthleteContext athleteContext,
+    required bool hasExistingPlans,
+  }) {
+    final skillMarkdown = CoachSkillBuilder.buildSkillMarkdown(
+      athleteContext: athleteContext,
+      unitSystem: appState.unitSystem,
+    );
+
+    return MacCard(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: AppColors.accent.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      CupertinoIcons.sparkles,
+                      size: 20,
+                      color: AppColors.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
                   Flexible(
-                    child: Text(
-                      'Use ChatGPT Web / App (Copy & Paste)',
-                      style: AppTypography.headlineMd,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Plan Your Training with Any AI',
+                          style: AppTypography.headlineLg,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Copy the Pulse Coach Skill into your favorite AI assistant, calibrate with your Garmin & Slack logs, and paste the exported JSON below.',
+                          style: AppTypography.bodyMd,
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              if (_promptCopied)
+              if (_skillCopied)
                 MacStatusBadge(
-                  label: 'Prompt Copied',
+                  label: 'Copied!',
                   color: AppColors.runTertiary,
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '1. Copy the tailored prompt (includes your Garmin CTL/ATL/TSB, paces, CSS, HR zones, and exact JSON schema) and paste it into ChatGPT.\n'
-            '2. Paste ChatGPT’s response below and click Import & Preview Plan.',
-            style: AppTypography.bodySm,
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 18),
+          _buildThreeStepVisualFlow(context),
+          const SizedBox(height: 18),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 10,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               MacPushButton(
-                label: _promptCopied ? 'Copied Prompt' : 'Copy Prompt for ChatGPT',
-                icon: _promptCopied
-                    ? CupertinoIcons.checkmark
+                label: _skillCopied ? 'Copied!' : 'Copy Coach Skill',
+                icon: _skillCopied
+                    ? CupertinoIcons.checkmark_alt
                     : CupertinoIcons.doc_on_doc,
                 isPrimary: true,
                 onPressed: () async {
-                  final cfg = _validateAndBuildConfig();
-                  if (cfg == null) return;
-                  final prompt = appState.buildCopyablePlanPrompt(
-                    cfg,
-                    extraNotes: _additionalNotesController.text.trim(),
-                  );
-                  await Clipboard.setData(ClipboardData(text: prompt));
+                  await Clipboard.setData(ClipboardData(text: skillMarkdown));
                   if (!mounted) return;
-                  setState(() => _promptCopied = true);
+                  setState(() => _skillCopied = true);
                 },
               ),
-              if (previewPrompt != null)
-                MacPushButton(
-                  label: _showPromptPreview ? 'Hide Prompt' : 'Preview Prompt',
-                  icon: _showPromptPreview
-                      ? CupertinoIcons.eye_slash
-                      : CupertinoIcons.eye,
-                  onPressed: () =>
-                      setState(() => _showPromptPreview = !_showPromptPreview),
+              MacPushButton(
+                label: _showSkillPreview
+                    ? 'Hide Skill Markdown'
+                    : 'Preview Skill Markdown',
+                icon: _showSkillPreview
+                    ? CupertinoIcons.eye_slash
+                    : CupertinoIcons.eye,
+                onPressed: () =>
+                    setState(() => _showSkillPreview = !_showSkillPreview),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: AppColors.strengthContainer,
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(
+                    color: AppColors.strengthViolet.withOpacity(0.3),
+                  ),
                 ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      CupertinoIcons.bolt_horizontal_circle_fill,
+                      size: 13,
+                      color: AppColors.strengthViolet,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Slack MCP mileage auto-detection included',
+                      style: AppTypography.bodySm.copyWith(
+                        color: AppColors.strengthViolet,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
-          if (_showPromptPreview && previewPrompt != null) ...[
-            const SizedBox(height: 10),
+          if (_showSkillPreview) ...[
+            const SizedBox(height: 12),
             Container(
-              constraints: const BoxConstraints(maxHeight: 160),
-              padding: const EdgeInsets.all(10),
+              constraints: const BoxConstraints(maxHeight: 210),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppColors.surfaceLowest,
                 borderRadius: BorderRadius.circular(8),
@@ -1061,46 +585,312 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
               ),
               child: SingleChildScrollView(
                 child: SelectableText(
-                  previewPrompt,
+                  skillMarkdown,
                   style: AppTypography.telemetrySm.copyWith(fontSize: 11),
                 ),
               ),
             ),
           ],
-          const SizedBox(height: 12),
-          TextField(
-            controller: _importJsonController,
-            maxLines: 5,
-            minLines: 3,
-            style: AppTypography.telemetrySm.copyWith(
-              color: AppColors.onSurface,
-              fontSize: 11.5,
-            ),
-            decoration: _inputDecoration(
-              'Paste ChatGPT JSON output here (raw JSON or ```json ... ``` block)…',
-            ),
+          const SizedBox(height: 20),
+          Divider(height: 1, color: AppColors.borderDivider),
+          const SizedBox(height: 18),
+          _buildJsonImportArea(
+            context,
+            derivedZones: derivedZones,
+            athleteContext: athleteContext,
+            hasExistingPlans: hasExistingPlans,
           ),
-          const SizedBox(height: 10),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildThreeStepVisualFlow(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 760;
+        final steps = [
+          _buildStepCard(
+            stepNumber: '1',
+            title: 'Copy Pulse Coach Skill',
+            description:
+                'Packages your synced Garmin CTL/ATL/TSB, HR/Pace/CSS/FTP zones, and sports-science rules.',
+            icon: CupertinoIcons.doc_on_clipboard,
+            accent: AppColors.accent,
+          ),
+          _buildStepCard(
+            stepNumber: '2',
+            title: 'Paste into Your AI Assistant',
+            description:
+                'Guides you step-by-step through race goals & schedule.',
+            badge: 'Slack MCP Auto-Detection',
+            icon: CupertinoIcons.chat_bubble_2_fill,
+            accent: AppColors.strengthViolet,
+          ),
+          _buildStepCard(
+            stepNumber: '3',
+            title: 'Paste Exported JSON Below',
+            description:
+                'Validates the schema and schedules Swim, Bike, Run, Zwift & Brick sessions to Pulse.',
+            icon: CupertinoIcons.calendar_badge_plus,
+            accent: AppColors.runTertiary,
+          ),
+        ];
+
+        if (isWide) {
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: steps[0]),
+                const SizedBox(width: 12),
+                Expanded(child: steps[1]),
+                const SizedBox(width: 12),
+                Expanded(child: steps[2]),
+              ],
+            ),
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            steps[0],
+            const SizedBox(height: 10),
+            steps[1],
+            const SizedBox(height: 10),
+            steps[2],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildStepCard({
+    required String stepNumber,
+    required String title,
+    required String description,
+    required IconData icon,
+    required Color accent,
+    String? badge,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLowest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.borderDivider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  stepNumber,
+                  style: AppTypography.telemetrySm.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(icon, size: 15, color: accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: AppTypography.headlineSm,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(description, style: AppTypography.bodySm),
+          if (badge != null) ...[
+            const SizedBox(height: 8),
+            MacStatusBadge(
+              label: badge,
+              color: accent,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildJsonImportArea(
+    BuildContext context, {
+    required AthleteZonesSnapshot derivedZones,
+    required AthleteContext athleteContext,
+    required bool hasExistingPlans,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLowest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppColors.accent.withOpacity(0.28),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
             runSpacing: 8,
             children: [
-              if (_importJsonController.text.isNotEmpty)
-                MacPushButton(
-                  label: 'Clear',
-                  onPressed: () =>
-                      setState(() => _importJsonController.clear()),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    CupertinoIcons.arrow_down_doc_fill,
+                    size: 16,
+                    color: AppColors.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Import Exported Plan JSON',
+                    style: AppTypography.headlineMd,
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  MacPushButton(
+                    label: 'Paste from Clipboard',
+                    icon: CupertinoIcons.doc_on_clipboard,
+                    onPressed: () async {
+                      final data = await Clipboard.getData('text/plain');
+                      if (!mounted) return;
+                      if (data?.text != null && data!.text!.trim().isNotEmpty) {
+                        setState(() {
+                          _importJsonController.text = data.text!;
+                          _localError = null;
+                        });
+                      }
+                    },
+                  ),
+                  if (_importJsonController.text.isNotEmpty)
+                    MacPushButton(
+                      label: 'Clear',
+                      onPressed: () {
+                        setState(() {
+                          _importJsonController.clear();
+                          _draftPreviewPlan = null;
+                          _localError = null;
+                        });
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _importJsonController,
+            minLines: 6,
+            maxLines: 10,
+            onChanged: (_) => setState(() {}),
+            style: AppTypography.telemetrySm.copyWith(
+              color: AppColors.onSurface,
+              fontSize: 12,
+            ),
+            decoration: _inputDecoration(
+              'Paste AI-exported JSON output here (raw JSON or ```json ... ``` code block)…',
+            ),
+          ),
+          if ((_localError ?? appState.planError) != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.error.withOpacity(0.32)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    CupertinoIcons.exclamationmark_triangle_fill,
+                    size: 14,
+                    color: AppColors.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _localError ?? appState.planError!,
+                      style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              if (hasExistingPlans)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('Import Mode:', style: AppTypography.headlineSm),
+                    _choiceChip(
+                      label: 'Stack with Existing Plans',
+                      selected: _stackOnImport,
+                      onTap: () => setState(() => _stackOnImport = true),
+                    ),
+                    _choiceChip(
+                      label: 'Replace Current Plan',
+                      selected: !_stackOnImport,
+                      onTap: () => setState(() => _stackOnImport = false),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  'Supports multi-week Swim, Bike, Run, Zwift & Brick plans.',
+                  style: AppTypography.bodySm,
                 ),
               MacPushButton(
                 label: 'Import & Preview Plan',
-                icon: CupertinoIcons.arrow_down_doc,
+                icon: CupertinoIcons.checkmark_seal,
                 isPrimary: true,
                 onPressed: () {
-                  final cfg = _validateAndBuildConfig();
-                  if (cfg == null) return;
+                  final raw = _importJsonController.text.trim();
+                  if (raw.isEmpty) {
+                    setState(() {
+                      _localError =
+                          'Paste the JSON training plan from your AI assistant before importing.';
+                    });
+                    return;
+                  }
+                  setState(() => _localError = null);
+                  final cfg =
+                      _buildDefaultImportConfig(derivedZones, athleteContext);
                   final imported = appState.importTrainingPlanFromText(
-                    _importJsonController.text,
+                    raw,
                     config: cfg,
                   );
                   if (!mounted || imported == null) return;
@@ -1116,10 +906,14 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     );
   }
 
-  Widget _buildPlanPreviewCard(TrainingPlan preview) {
+  Widget _buildPlanPreviewCard(
+    TrainingPlan preview, {
+    required bool hasExistingPlans,
+  }) {
     final totalSessions = preview.allWorkouts
         .where((w) => w.archetype != WorkoutArchetype.rest)
         .length;
+    final shouldStack = hasExistingPlans && _stackOnImport;
 
     return MacCard(
       child: Column(
@@ -1134,20 +928,18 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     CupertinoIcons.checkmark_seal_fill,
                     size: 16,
-                    color: ChatGptConnectDialog.chatGptTeal,
+                    color: AppColors.runTertiary,
                   ),
                   const SizedBox(width: 8),
-                  Flexible(
-                    child: Text('Generated Plan Preview', style: AppTypography.headlineMd),
-                  ),
+                  Text('Imported Plan Preview', style: AppTypography.headlineMd),
                 ],
               ),
               MacStatusBadge(
                 label: '${preview.weeks.length} Weeks • $totalSessions Sessions',
-                color: ChatGptConnectDialog.chatGptTeal,
+                color: AppColors.accent,
               ),
             ],
           ),
@@ -1198,18 +990,24 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
             runSpacing: 8,
             children: [
               MacPushButton(
-                label: 'Apply Plan to Calendar',
+                label: shouldStack
+                    ? 'Stack Plan to Calendar'
+                    : 'Apply Plan to Calendar',
                 icon: CupertinoIcons.checkmark_circle_fill,
                 isPrimary: true,
                 onPressed: () async {
-                  await appState.applyGeneratedPlan(preview);
+                  await appState.applyGeneratedPlan(
+                    preview,
+                    stack: shouldStack,
+                  );
                   if (!mounted) return;
                   setState(() {
                     _draftPreviewPlan = null;
-                    _showBuilderMode = false;
-                    _seededFromPlan = true;
-                    _isZonesDirty = false;
+                    _showHeroImport = false;
+                    _importJsonController.clear();
+                    _localError = null;
                   });
+                  appState.clearPlanError();
                 },
               ),
               MacPushButton(
@@ -1224,132 +1022,95 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     );
   }
 
-  Widget _buildCoachChatCard(BuildContext context) {
-    final messages = appState.coachMessages;
-    final starterPrompts = [
-      'Prioritize swim CSS twice weekly',
-      'Keep weekday sessions under 60 min',
-      'Include a Saturday brick session',
-    ];
+  // ---------------------------------------------------------------------------
+  // Companion: Grounded Garmin Fitness Context Strip
+  // ---------------------------------------------------------------------------
+
+  Widget _buildGarminContextStrip(
+    AthleteZonesSnapshot zones, {
+    required AthleteContext athleteContext,
+  }) {
+    final unit = appState.unitSystem;
+    final runPace = zones.runThresholdPaceSecPerKm;
+    final swimCss = zones.swimCssSecPer100m;
+    final runPaceText = runPace != null && runPace.isFinite && runPace > 0
+        ? UnitFormatter.formatPaceOrSpeed(
+            SportDiscipline.run,
+            1000.0 / runPace,
+            unit,
+          )
+        : '—';
+    final swimCssText = swimCss != null && swimCss.isFinite && swimCss > 0
+        ? UnitFormatter.formatPaceOrSpeed(
+            SportDiscipline.swim,
+            100.0 / swimCss,
+            unit,
+          )
+        : '—';
+
+    final ctl = athleteContext.ctl;
+    final atl = athleteContext.atl;
+    final tsb = athleteContext.tsb;
+    final ctlText = ctl != null && ctl.isFinite ? ctl.toStringAsFixed(0) : '—';
+    final atlText = atl != null && atl.isFinite ? atl.toStringAsFixed(0) : '—';
+    final tsbText = tsb != null && tsb.isFinite
+        ? '${tsb >= 0 ? '+' : ''}${tsb.toStringAsFixed(0)}'
+        : '—';
 
     return MacCard(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    CupertinoIcons.chat_bubble_2_fill,
-                    size: 16,
-                    color: ChatGptConnectDialog.chatGptTeal,
-                  ),
-                  const SizedBox(width: 8),
-                  Text('AI Triathlon Coach Chat', style: AppTypography.headlineMd),
-                ],
-              ),
-              if (appState.isSendingCoachMessage)
-                const CupertinoActivityIndicator(radius: 7),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            height: 340,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceLowest,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.borderDivider),
-            ),
-            child: messages.isEmpty
-                ? Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(
-                        CupertinoIcons.sparkles,
-                        size: 24,
-                        color: ChatGptConnectDialog.chatGptTeal,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Collaborate with your ChatGPT Coach before generating your plan.',
-                        style: AppTypography.bodyMd,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: starterPrompts.map((prompt) {
-                          return InkWell(
-                            onTap: () => _handleSendCoachMessage(
-                              context,
-                              overrideText: prompt,
-                            ),
-                            borderRadius: BorderRadius.circular(6),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.surfaceContainer,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: AppColors.borderSubtle),
-                              ),
-                              child: Text(
-                                prompt,
-                                style: AppTypography.bodySm.copyWith(
-                                  color: AppColors.onSurface,
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                  )
-                : ListView.separated(
-                    controller: _chatScrollController,
-                    physics: const ClampingScrollPhysics(),
-                    itemCount: messages.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (context, index) {
-                      final msg = messages[index];
-                      return _buildChatBubble(msg);
-                    },
-                  ),
-          ),
-          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
-                child: TextField(
-                  controller: _chatInputController,
-                  enabled: !appState.isSendingCoachMessage,
-                  style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
-                  decoration: _inputDecoration(
-                    'Ask the coach to adjust volume, brick timing, or swim focus…',
-                  ),
-                  onSubmitted: (_) => _handleSendCoachMessage(context),
+                child: Text(
+                  'Grounded Garmin Fitness Context',
+                  style: AppTypography.headlineMd,
                 ),
               ),
-              const SizedBox(width: 8),
-              MacPushButton(
-                label: 'Send',
-                icon: CupertinoIcons.paperplane_fill,
-                isPrimary: true,
-                isLoading: appState.isSendingCoachMessage,
-                onPressed: appState.isSendingCoachMessage
-                    ? null
-                    : () => _handleSendCoachMessage(context),
+              MacStatusBadge(
+                label: appState.isSignedIn ? 'Garmin Synced' : 'Derived Defaults',
+                color: appState.isSignedIn
+                    ? AppColors.runTertiary
+                    : AppColors.outline,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _metricTile(
+                'CTL / ATL / TSB',
+                '$ctlText / $atlText / $tsbText',
+                AppColors.accent,
+              ),
+              _metricTile(
+                'LTHR / Max HR',
+                '${zones.lthr} / ${zones.maxHr} bpm',
+                AppColors.error,
+              ),
+              _metricTile(
+                'Run Threshold',
+                runPaceText,
+                AppColors.runTertiary,
+              ),
+              _metricTile(
+                'Swim CSS',
+                swimCssText,
+                AppColors.swimPrimary,
+              ),
+              _metricTile(
+                'Bike FTP',
+                zones.bikeFtpWatts != null ? '${zones.bikeFtpWatts} W' : '—',
+                AppColors.bikeSecondary,
+              ),
+              _metricTile(
+                '4w Volume',
+                '${athleteContext.avgWeeklyHours4w.isFinite ? athleteContext.avgWeeklyHours4w.toStringAsFixed(1) : '0.0'} hrs/wk',
+                AppColors.strengthViolet,
               ),
             ],
           ),
@@ -1358,73 +1119,11 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     );
   }
 
-  Widget _buildChatBubble(CoachMessage msg) {
-    final isUser = msg.role == CoachMessageRole.user;
-    final align = isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final bgColor = isUser
-        ? AppColors.accent.withOpacity(AppColors.isDark ? 0.24 : 0.12)
-        : AppColors.surfaceContainer;
-    final borderColor = isUser
-        ? AppColors.accent.withOpacity(0.35)
-        : AppColors.borderDivider;
-
-    return Column(
-      crossAxisAlignment: align,
-      children: [
-        Container(
-          constraints: const BoxConstraints(maxWidth: 460),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: borderColor),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isUser ? 'You' : 'ChatGPT Coach',
-                style: AppTypography.labelCaps.copyWith(
-                  color: isUser
-                      ? AppColors.accent
-                      : ChatGptConnectDialog.chatGptTeal,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                msg.content,
-                style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
-              ),
-              if (msg.proposedPlan != null) ...[
-                const SizedBox(height: 10),
-                MacPushButton(
-                  label: 'Apply Plan to Calendar',
-                  icon: CupertinoIcons.checkmark_circle_fill,
-                  isPrimary: true,
-                  onPressed: () async {
-                    await appState.applyGeneratedPlan(msg.proposedPlan!);
-                    if (!mounted) return;
-                    setState(() {
-                      _draftPreviewPlan = null;
-                      _showBuilderMode = false;
-                      _seededFromPlan = true;
-                      _isZonesDirty = false;
-                    });
-                  },
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   // ---------------------------------------------------------------------------
-  // Mode 2: Active Plan Overview
+  // Active Plan Schedule & Garmin Sync View
   // ---------------------------------------------------------------------------
 
-  Widget _buildMode2ActivePlanOverview(
+  Widget _buildActivePlanOverview(
     BuildContext context, {
     required TrainingPlan plan,
     required AthleteZonesSnapshot derivedZones,
@@ -1444,12 +1143,23 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     final avgAdherence = adherenceValues.isNotEmpty
         ? adherenceValues.reduce((a, b) => a + b) / adherenceValues.length
         : null;
-
     final currentPhase = _resolveCurrentPhase(plan);
+
+    final adaptationTriggers = _detectAdaptationTriggers(plan);
+    final showAdaptationBanner = adaptationTriggers.isNotEmpty &&
+        !_dismissedAdaptationBannerPlanIds.contains(plan.id);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showAdaptationBanner) ...[
+          _buildProactiveAdaptationBanner(
+            context,
+            plan: plan,
+            triggers: adaptationTriggers,
+          ),
+          const SizedBox(height: 16),
+        ],
         MacCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1496,22 +1206,14 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
                       ),
                       MacPushButton(
                         label: 'Adapt Remaining Plan',
-                        icon: CupertinoIcons.wand_stars,
-                        isLoading: appState.isGeneratingPlan,
-                        onPressed: appState.isGeneratingPlan
-                            ? null
-                            : () => _openAdaptDialog(context),
+                        icon: CupertinoIcons.sparkles,
+                        onPressed: () => _showAdaptPlanDialog(context, plan),
                       ),
                       MacPushButton(
-                        label: 'Coach & Plan Builder',
-                        icon: CupertinoIcons.sparkles,
-                        onPressed: () {
-                          setState(() {
-                            _populateFromConfig(plan.config);
-                            _isZonesDirty = false;
-                            _showBuilderMode = true;
-                          });
-                        },
+                        label: 'Cancel Plan',
+                        icon: CupertinoIcons.trash,
+                        isDestructive: true,
+                        onPressed: () => _confirmCancelPlan(context, plan),
                       ),
                     ],
                   ),
@@ -1555,10 +1257,9 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
           ),
         ),
         const SizedBox(height: 16),
-        _buildDerivedTelemetrySummaryCard(
+        _buildGarminContextStrip(
           plan.config.zones,
-          ctl: athleteContext.ctl,
-          avgHours4w: athleteContext.avgWeeklyHours4w,
+          athleteContext: athleteContext,
         ),
         const SizedBox(height: 16),
         for (final week in plan.weeks) ...[
@@ -1566,86 +1267,6 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
           const SizedBox(height: 12),
         ],
       ],
-    );
-  }
-
-  Widget _buildDerivedTelemetrySummaryCard(
-    AthleteZonesSnapshot zones, {
-    double? ctl,
-    double avgHours4w = 0.0,
-  }) {
-    final unit = appState.unitSystem;
-    final runPace = zones.runThresholdPaceSecPerKm;
-    final swimCss = zones.swimCssSecPer100m;
-    final runPaceText = runPace != null && runPace.isFinite && runPace > 0
-        ? UnitFormatter.formatPaceOrSpeed(
-            SportDiscipline.run,
-            1000.0 / runPace,
-            unit,
-          )
-        : '—';
-    final swimCssText = swimCss != null && swimCss.isFinite && swimCss > 0
-        ? UnitFormatter.formatPaceOrSpeed(
-            SportDiscipline.swim,
-            100.0 / swimCss,
-            unit,
-          )
-        : '—';
-
-    return MacCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Derived Athlete Telemetry & Zones',
-                  style: AppTypography.headlineMd,
-                ),
-              ),
-              MacStatusBadge(
-                label: appState.isSignedIn ? 'Garmin Ready' : 'Defaults',
-                color: appState.isSignedIn
-                    ? AppColors.runTertiary
-                    : AppColors.outline,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _metricTile(
-                'LTHR / Max HR',
-                '${zones.lthr} / ${zones.maxHr} bpm',
-                AppColors.error,
-              ),
-              _metricTile(
-                'Run Threshold',
-                runPaceText,
-                AppColors.runTertiary,
-              ),
-              _metricTile(
-                'Swim CSS',
-                swimCssText,
-                AppColors.swimPrimary,
-              ),
-              _metricTile(
-                'Bike FTP',
-                zones.bikeFtpWatts != null ? '${zones.bikeFtpWatts} W' : '—',
-                AppColors.bikeSecondary,
-              ),
-              _metricTile(
-                '4w Volume / CTL',
-                '${avgHours4w.isFinite ? avgHours4w.toStringAsFixed(1) : '0.0'}h/wk • ${ctl != null && ctl.isFinite ? ctl.toStringAsFixed(0) : '—'}',
-                AppColors.accent,
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 
@@ -1853,381 +1474,8 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
   }
 
   // ---------------------------------------------------------------------------
-  // Actions & Helpers
+  // Helpers & Reusable Building Blocks
   // ---------------------------------------------------------------------------
-
-  Future<void> _pickRaceDate(BuildContext context) async {
-    final firstDate = DateTime(2020);
-    final lastDate = DateTime(2100);
-    DateTime initial = DateTime.now().add(const Duration(days: 84));
-    if (_raceDate.isNotEmpty) {
-      final parsed = DateTime.tryParse(_raceDate);
-      if (parsed != null) initial = parsed;
-    }
-    if (initial.isBefore(firstDate)) {
-      initial = firstDate;
-    } else if (initial.isAfter(lastDate)) {
-      initial = lastDate;
-    }
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: firstDate,
-      lastDate: lastDate,
-    );
-    if (picked != null && mounted) {
-      setState(() {
-        _raceDate = PlannedWorkout.formatLocalDate(picked);
-      });
-    }
-  }
-
-  Future<void> _handleGeneratePlan(BuildContext context) async {
-    if (!appState.isChatGptConnected) {
-      await showChatGptConnectDialog(context, appState);
-      return;
-    }
-    final config = _validateAndBuildConfig();
-    if (config == null) return;
-
-    final preview = await appState.generateTrainingPlan(
-      config,
-      applyImmediately: false,
-    );
-    if (!mounted || preview == null) return;
-    setState(() {
-      _draftPreviewPlan = preview;
-    });
-  }
-
-  Future<void> _handleSendCoachMessage(
-    BuildContext context, {
-    String? overrideText,
-  }) async {
-    if (!appState.isChatGptConnected) {
-      await showChatGptConnectDialog(context, appState);
-      return;
-    }
-    final text = (overrideText ?? _chatInputController.text).trim();
-    if (text.isEmpty) return;
-
-    final config = _tryBuildConfigQuietly();
-    if (overrideText == null) {
-      _chatInputController.clear();
-    }
-    final ok = await appState.sendCoachChatMessage(text, config: config);
-    if (!mounted || !ok) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_chatScrollController.hasClients) {
-        _chatScrollController.animateTo(
-          _chatScrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
-  Future<void> _openAdaptDialog(BuildContext context) async {
-    if (!appState.isChatGptConnected) {
-      await showChatGptConnectDialog(context, appState);
-      return;
-    }
-    appState.clearPlanError();
-    final ok = await showDialog<bool>(
-      context: context,
-      barrierDismissible: true,
-      builder: (dialogContext) => _AdaptPlanDialog(
-        appState: appState,
-        inputDecoration: _inputDecoration(
-          'e.g. Missed Thursday run due to travel; shift intensity to next week.',
-        ),
-      ),
-    );
-    if (ok != true) {
-      appState.clearPlanError();
-    }
-    if (ok == true && mounted) {
-      setState(() {});
-    }
-  }
-
-  TrainingPlanConfig? _tryBuildConfigQuietly() {
-    final raceName = _raceNameController.text.trim().isNotEmpty
-        ? _raceNameController.text.trim()
-        : 'Target Triathlon';
-    final effectiveDistance = _raceDistance == 'Custom'
-        ? (_customDistanceController.text.trim().isNotEmpty
-            ? _customDistanceController.text.trim()
-            : 'Custom')
-        : _raceDistance;
-    final notes = _additionalNotesController.text.trim();
-    return TrainingPlanConfig(
-      raceName: raceName,
-      raceDistance: effectiveDistance,
-      raceDate: _raceDate,
-      weeklyHoursBudget: _weeklyHoursBudget,
-      longRunDay: _longRunDay,
-      longRideDay: _longRideDay,
-      restDay: _restDay,
-      limiterSport: _limiterSport,
-      zones: _buildCurrentZonesSnapshotQuietly(),
-      additionalNotes: notes.isEmpty ? null : notes,
-    );
-  }
-
-  AthleteZonesSnapshot _buildCurrentZonesSnapshotQuietly() {
-    final maxHr =
-        (int.tryParse(_maxHrController.text.trim()) ?? _baseZones.maxHr)
-            .clamp(110, 230);
-    final lthr =
-        (int.tryParse(_lthrController.text.trim()) ?? _baseZones.lthr)
-            .clamp(90, math.min(220, maxHr))
-            .toInt();
-    final runPace = _parsePaceInputToCanonical(
-          _runPaceController.text,
-          unit: appState.unitSystem,
-          isSwim: false,
-        ) ??
-        _canonicalRunPaceSecPerKm;
-    final swimCss = _parsePaceInputToCanonical(
-          _swimCssController.text,
-          unit: appState.unitSystem,
-          isSwim: true,
-        ) ??
-        _canonicalSwimCssSecPer100m;
-    final ftpRaw = int.tryParse(_bikeFtpController.text.trim());
-    final ftp =
-        (ftpRaw != null && ftpRaw >= 20 && ftpRaw <= 1000) ? ftpRaw : null;
-
-    return AthleteZonesSnapshot(
-      maxHr: maxHr,
-      lthr: lthr,
-      hrZones: _recomputeOrKeepHrZones(maxHr, lthr),
-      runThresholdPaceSecPerKm: runPace,
-      swimCssSecPer100m: swimCss,
-      bikeFtpWatts: ftp,
-    );
-  }
-
-  TrainingPlanConfig? _validateAndBuildConfig() {
-    final raceName = _raceNameController.text.trim().isNotEmpty
-        ? _raceNameController.text.trim()
-        : 'Target Triathlon';
-    final effectiveDistance = _raceDistance == 'Custom'
-        ? _customDistanceController.text.trim()
-        : _raceDistance;
-    if (_raceDistance == 'Custom' && effectiveDistance.isEmpty) {
-      setState(() {
-        _formValidationError = 'Enter a custom race or event distance.';
-      });
-      return null;
-    }
-
-    final maxHr = int.tryParse(_maxHrController.text.trim());
-    if (maxHr == null || maxHr < 110 || maxHr > 230) {
-      setState(() {
-        _formValidationError = 'Max HR must be between 110 and 230 bpm.';
-      });
-      return null;
-    }
-
-    final lthr = int.tryParse(_lthrController.text.trim());
-    if (lthr == null || lthr < 90 || lthr > 220 || lthr > maxHr) {
-      setState(() {
-        _formValidationError =
-            'LTHR must be between 90 and 220 bpm and cannot exceed Max HR.';
-      });
-      return null;
-    }
-
-    final runRaw = _runPaceController.text.trim();
-    double? runCanonical;
-    if (runRaw.isNotEmpty) {
-      runCanonical = _parsePaceInputToCanonical(
-        runRaw,
-        unit: appState.unitSystem,
-        isSwim: false,
-      );
-      if (runCanonical == null || runCanonical < 120 || runCanonical > 720) {
-        setState(() {
-          _formValidationError =
-              'Run Threshold Pace must be formatted as m:ss (e.g. 4:30 /km or 7:15 /mi).';
-        });
-        return null;
-      }
-    }
-
-    final swimRaw = _swimCssController.text.trim();
-    double? swimCanonical;
-    if (swimRaw.isNotEmpty) {
-      swimCanonical = _parsePaceInputToCanonical(
-        swimRaw,
-        unit: appState.unitSystem,
-        isSwim: true,
-      );
-      if (swimCanonical == null || swimCanonical < 40 || swimCanonical > 300) {
-        setState(() {
-          _formValidationError =
-              'Swim CSS must be formatted as m:ss (e.g. 1:45 /100m or 1:36 /100yd).';
-        });
-        return null;
-      }
-    }
-
-    final ftpRaw = _bikeFtpController.text.trim();
-    int? ftpWatts;
-    if (ftpRaw.isNotEmpty) {
-      final parsedFtp = int.tryParse(ftpRaw);
-      if (parsedFtp == null || parsedFtp < 20 || parsedFtp > 1000) {
-        setState(() {
-          _formValidationError = 'Bike FTP must be between 20 and 1000 W.';
-        });
-        return null;
-      }
-      ftpWatts = parsedFtp;
-    }
-
-    setState(() {
-      _formValidationError = null;
-      _canonicalRunPaceSecPerKm = runCanonical;
-      _canonicalSwimCssSecPer100m = swimCanonical;
-    });
-
-    final zones = AthleteZonesSnapshot(
-      maxHr: maxHr,
-      lthr: lthr,
-      hrZones: _recomputeOrKeepHrZones(maxHr, lthr),
-      runThresholdPaceSecPerKm: runCanonical,
-      swimCssSecPer100m: swimCanonical,
-      bikeFtpWatts: ftpWatts,
-    );
-
-    final notes = _additionalNotesController.text.trim();
-    return TrainingPlanConfig(
-      raceName: raceName,
-      raceDistance: effectiveDistance,
-      raceDate: _raceDate,
-      weeklyHoursBudget: _weeklyHoursBudget,
-      longRunDay: _longRunDay,
-      longRideDay: _longRideDay,
-      restDay: _restDay,
-      limiterSport: _limiterSport,
-      zones: zones,
-      additionalNotes: notes.isEmpty ? null : notes,
-    );
-  }
-
-  List<HrZoneRange> _recomputeOrKeepHrZones(int maxHr, int lthr) {
-    if (_baseZones.hrZones.length == 5 &&
-        maxHr == _baseZones.maxHr &&
-        lthr == _baseZones.lthr) {
-      return _baseZones.hrZones;
-    }
-    return _buildFrielHrZones(maxHr, lthr);
-  }
-
-  static List<HrZoneRange> _buildFrielHrZones(int maxHr, int lthr) {
-    final z1Low = math.min((maxHr * 0.50).round(), math.max(40, lthr - 25));
-    final z1High = (lthr * 0.81)
-        .round()
-        .clamp(z1Low + 5, math.max(z1Low + 5, lthr - 20))
-        .toInt();
-    final z2Low = z1High + 1;
-    final z2High = (lthr * 0.89)
-        .round()
-        .clamp(z2Low + 2, math.max(z2Low + 2, lthr - 12))
-        .toInt();
-    final z3Low = z2High + 1;
-    final z3High = (lthr * 0.93)
-        .round()
-        .clamp(z3Low + 2, math.max(z3Low + 2, lthr - 6))
-        .toInt();
-    final z4Low = z3High + 1;
-    final z4High = (lthr * 1.01)
-        .round()
-        .clamp(z4Low + 2, math.max(z4Low + 2, maxHr - 3))
-        .toInt();
-    final z5Low = z4High + 1;
-    final z5High = math.max(z5Low + 1, maxHr);
-
-    final bounds = <(int, int)>[
-      (z1Low, z1High),
-      (z2Low, z2High),
-      (z3Low, z3High),
-      (z4Low, z4High),
-      (z5Low, z5High),
-    ];
-
-    return List<HrZoneRange>.generate(5, (i) {
-      return HrZoneRange(
-        zone: i + 1,
-        label: _hrZoneLabels[i],
-        lowBpm: bounds[i].$1,
-        highBpm: bounds[i].$2,
-      );
-    });
-  }
-
-  double? _parsePaceInputToCanonical(
-    String raw, {
-    required UnitSystem unit,
-    required bool isSwim,
-  }) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-
-    double? displaySeconds;
-    if (trimmed.contains(':')) {
-      final parts = trimmed.split(':');
-      if (parts.length != 2) return null;
-      final mins = int.tryParse(parts[0].trim());
-      final secs = int.tryParse(parts[1].trim());
-      if (mins == null || secs == null || mins < 0 || secs < 0 || secs >= 60) {
-        return null;
-      }
-      displaySeconds = mins * 60.0 + secs.toDouble();
-    } else {
-      final rawSec = double.tryParse(trimmed);
-      if (rawSec == null || !rawSec.isFinite || rawSec < 40) return null;
-      displaySeconds = rawSec;
-    }
-
-    if (displaySeconds <= 0) return null;
-
-    if (isSwim) {
-      final canonical = unit == UnitSystem.imperial
-          ? displaySeconds * AthleteZonesSnapshot.metersToYards
-          : displaySeconds;
-      return double.parse(canonical.toStringAsFixed(1));
-    }
-
-    final canonical = unit == UnitSystem.imperial
-        ? displaySeconds * UnitFormatter.kmToMiles
-        : displaySeconds;
-    return double.parse(canonical.toStringAsFixed(1));
-  }
-
-  String _formatCanonicalPace(double? canonicalSec, {required bool isSwim}) {
-    if (canonicalSec == null || !canonicalSec.isFinite || canonicalSec <= 0) {
-      return '';
-    }
-    final unit = appState.unitSystem;
-    final double displaySec;
-    if (isSwim) {
-      displaySec = unit == UnitSystem.imperial
-          ? canonicalSec / AthleteZonesSnapshot.metersToYards
-          : canonicalSec;
-    } else {
-      displaySec = unit == UnitSystem.imperial
-          ? canonicalSec / UnitFormatter.kmToMiles
-          : canonicalSec;
-    }
-    final rounded = displaySec.round();
-    final mins = rounded ~/ 60;
-    final secs = rounded % 60;
-    return '$mins:${secs.toString().padLeft(2, '0')}';
-  }
 
   String _resolveCurrentPhase(TrainingPlan plan) {
     if (plan.weeks.isEmpty) return 'Base';
@@ -2249,62 +1497,6 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     final end = start.add(const Duration(days: 6));
     final fmt = DateFormat('MMM d');
     return '${fmt.format(start)} – ${fmt.format(end)}';
-  }
-
-  // ---------------------------------------------------------------------------
-  // Reusable UI Building Blocks
-  // ---------------------------------------------------------------------------
-
-  Widget _zoneField({
-    required String label,
-    required TextEditingController controller,
-    required String hint,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTypography.headlineSm.copyWith(fontSize: 12)),
-        const SizedBox(height: 5),
-        TextField(
-          controller: controller,
-          style: AppTypography.telemetryMd,
-          decoration: _inputDecoration(hint),
-          onChanged: (_) {
-            _isZonesDirty = true;
-          },
-        ),
-      ],
-    );
-  }
-
-  Widget _dayDropdown({
-    required String label,
-    required String value,
-    required ValueChanged<String?> onChanged,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTypography.headlineSm.copyWith(fontSize: 12)),
-        const SizedBox(height: 5),
-        DropdownButtonFormField<String>(
-          value: value,
-          isExpanded: true,
-          dropdownColor: AppColors.surfaceContainer,
-          style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
-          decoration: _inputDecoration(label),
-          items: _daysOfWeek
-              .map(
-                (day) => DropdownMenuItem<String>(
-                  value: day,
-                  child: Text(day, overflow: TextOverflow.ellipsis),
-                ),
-              )
-              .toList(),
-          onChanged: onChanged,
-        ),
-      ],
-    );
   }
 
   Widget _choiceChip({
@@ -2341,7 +1533,7 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
 
   Widget _metricTile(String label, String value, Color accent) {
     return Container(
-      constraints: const BoxConstraints(minWidth: 150),
+      constraints: const BoxConstraints(minWidth: 145),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: AppColors.surfaceLowest,
@@ -2373,17 +1565,17 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
       filled: true,
       fillColor: AppColors.surfaceLowest,
       isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(7),
+        borderRadius: BorderRadius.circular(8),
         borderSide: BorderSide(color: AppColors.borderSubtle),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(7),
+        borderRadius: BorderRadius.circular(8),
         borderSide: BorderSide(color: AppColors.borderSubtle),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(7),
+        borderRadius: BorderRadius.circular(8),
         borderSide: BorderSide(color: AppColors.accent, width: 1.5),
       ),
     );
@@ -2411,6 +1603,155 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     };
   }
 
+  List<String> _detectAdaptationTriggers(TrainingPlan plan) {
+    final reasons = <String>[];
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final windowStart = today.subtract(const Duration(days: 14));
+
+    int missedCount = 0;
+    int skippedCount = 0;
+    for (final w in plan.allWorkouts) {
+      if (w.archetype == WorkoutArchetype.rest) continue;
+      final dt = w.scheduledDate ?? DateTime.tryParse(w.date);
+      if (dt == null) continue;
+      final d = DateTime(dt.year, dt.month, dt.day);
+      if (d.isBefore(windowStart)) continue;
+      if (d.isBefore(today) && w.status == WorkoutStatus.scheduled) {
+        missedCount++;
+      } else if (!d.isAfter(today) && w.status == WorkoutStatus.skipped) {
+        skippedCount++;
+      }
+    }
+
+    if (missedCount > 0 && skippedCount > 0) {
+      reasons.add(
+        '${missedCount + skippedCount} missed/skipped workouts in the last 14 days ($missedCount overdue, $skippedCount skipped)',
+      );
+    } else if (missedCount > 0) {
+      reasons.add(
+        '$missedCount missed ${missedCount == 1 ? 'workout' : 'workouts'} in the last 14 days',
+      );
+    } else if (skippedCount > 0) {
+      reasons.add(
+        '$skippedCount skipped ${skippedCount == 1 ? 'workout' : 'workouts'} in the last 14 days',
+      );
+    }
+
+    final profile = appState.profile;
+    final acwr = profile.acwrRatio;
+    final tsb = profile.tsbForm;
+    final highAcwr = acwr != null && acwr.isFinite && acwr > 1.35;
+    final lowTsb = tsb != null && tsb.isFinite && tsb < -20;
+
+    if (highAcwr && lowTsb) {
+      reasons.add(
+        'High fatigue: ACWR ${acwr.toStringAsFixed(2)}, Form ${tsb.round()}',
+      );
+    } else if (highAcwr) {
+      reasons.add('High fatigue: ACWR ${acwr.toStringAsFixed(2)} (> 1.35)');
+    } else if (lowTsb) {
+      reasons.add('High fatigue: Form ${tsb.round()} (< -20)');
+    }
+
+    return reasons;
+  }
+
+  Widget _buildProactiveAdaptationBanner(
+    BuildContext context, {
+    required TrainingPlan plan,
+    required List<String> triggers,
+  }) {
+    final warningColor = AppColors.bikeSecondary;
+    return MacCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: warningColor.withOpacity(0.14),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              CupertinoIcons.exclamationmark_triangle_fill,
+              size: 20,
+              color: warningColor,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Proactive Adaptation Recommended',
+                      style: AppTypography.headlineMd,
+                    ),
+                    MacStatusBadge(
+                      label: 'Auto-Detected',
+                      color: warningColor,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  triggers.join(' • '),
+                  style: AppTypography.bodySm,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              MacPushButton(
+                label: 'Adapt Remaining Plan',
+                icon: CupertinoIcons.sparkles,
+                isPrimary: true,
+                onPressed: () => _showAdaptPlanDialog(context, plan),
+              ),
+              MacPushButton(
+                label: 'Dismiss',
+                onPressed: () => setState(
+                  () => _dismissedAdaptationBannerPlanIds.add(plan.id),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showAdaptPlanDialog(
+    BuildContext context,
+    TrainingPlan plan,
+  ) async {
+    final adapted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => _AdaptPlanDialog(
+        appState: appState,
+        plan: plan,
+      ),
+    );
+    if (adapted == true && mounted) {
+      setState(() {
+        _localError = null;
+      });
+    }
+  }
+
   static String _archetypeLabel(WorkoutArchetype a) {
     return switch (a) {
       WorkoutArchetype.intervals => 'Intervals',
@@ -2427,11 +1768,11 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
 
 class _AdaptPlanDialog extends StatefulWidget {
   final AppState appState;
-  final InputDecoration inputDecoration;
+  final TrainingPlan plan;
 
   const _AdaptPlanDialog({
     required this.appState,
-    required this.inputDecoration,
+    required this.plan,
   });
 
   @override
@@ -2439,210 +1780,272 @@ class _AdaptPlanDialog extends StatefulWidget {
 }
 
 class _AdaptPlanDialogState extends State<_AdaptPlanDialog> {
-  final _feedbackController = TextEditingController();
-  final _importAdaptedController = TextEditingController();
-  bool _promptCopied = false;
+  final TextEditingController _feedbackController = TextEditingController();
+  final TextEditingController _jsonController = TextEditingController();
+  bool _copiedPrompt = false;
+  bool _importing = false;
+  String? _error;
 
   @override
   void dispose() {
     _feedbackController.dispose();
-    _importAdaptedController.dispose();
+    _jsonController.dispose();
     super.dispose();
+  }
+
+  Future<void> _copyAdaptPrompt() async {
+    final prompt = widget.appState.buildCopyableAdaptPrompt(
+      userFeedback: _feedbackController.text,
+    );
+    await Clipboard.setData(ClipboardData(text: prompt));
+    if (!mounted) return;
+    setState(() {
+      _copiedPrompt = true;
+      _error = null;
+    });
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData('text/plain');
+    if (!mounted) return;
+    if (data?.text != null && data!.text!.trim().isNotEmpty) {
+      setState(() {
+        _jsonController.text = data.text!;
+        _error = null;
+      });
+    }
+  }
+
+  Future<void> _importAdaptedPlan() async {
+    final raw = _jsonController.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _error = 'Paste the adapted JSON from your AI assistant before importing.';
+      });
+      return;
+    }
+
+    setState(() {
+      _importing = true;
+      _error = null;
+    });
+
+    final adapted = widget.appState.importTrainingPlanFromText(
+      raw,
+      config: widget.plan.config,
+      asAdaptation: true,
+    );
+    if (adapted == null) {
+      if (!mounted) return;
+      setState(() {
+        _importing = false;
+        _error = widget.appState.planError ??
+            'Could not parse adapted plan JSON. Ensure you pasted the ```json ... ``` block.';
+      });
+      return;
+    }
+
+    await widget.appState.applyGeneratedPlan(adapted);
+    widget.appState.clearPlanError();
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.appState,
-      builder: (context, _) {
-        final isGenerating = widget.appState.isGeneratingPlan;
-        return Dialog(
-          backgroundColor: AppColors.surfaceContainer,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: AppColors.borderSubtle),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        CupertinoIcons.wand_stars,
-                        size: 18,
-                        color: ChatGptConnectDialog.chatGptTeal,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
+    return Dialog(
+      backgroundColor: AppColors.surfaceContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppColors.borderSubtle),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      CupertinoIcons.sparkles,
+                      size: 18,
+                      color: AppColors.accent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
                         'Adapt Remaining Plan',
-                        style: AppTypography.headlineMd,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'ChatGPT will rebalance upcoming sessions using your adherence, completed/skipped days, and current CTL/ATL/TSB while keeping past workouts intact.',
-                    style: AppTypography.bodyMd,
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Adaptation Feedback (optional)',
-                    style: AppTypography.headlineSm,
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _feedbackController,
-                    enabled: !isGenerating,
-                    maxLines: 3,
-                    style:
-                        AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
-                    decoration: widget.inputDecoration,
-                  ),
-                  const SizedBox(height: 14),
-                  Divider(height: 1, color: AppColors.borderDivider),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      Text(
-                        'Or Copy Prompt & Paste Adapted JSON',
-                        style: AppTypography.headlineSm,
-                      ),
-                      MacPushButton(
-                        label: _promptCopied ? 'Copied!' : 'Copy Adapt Prompt',
-                        icon: _promptCopied
-                            ? CupertinoIcons.checkmark
-                            : CupertinoIcons.doc_on_doc,
-                        onPressed: () async {
-                          final prompt = widget.appState.buildCopyableAdaptPrompt(
-                            userFeedback: _feedbackController.text.trim(),
-                          );
-                          await Clipboard.setData(ClipboardData(text: prompt));
-                          if (!mounted) return;
-                          setState(() => _promptCopied = true);
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _importAdaptedController,
-                    enabled: !isGenerating,
-                    maxLines: 3,
-                    style: AppTypography.telemetrySm.copyWith(
-                      color: AppColors.onSurface,
-                      fontSize: 11.5,
-                    ),
-                    decoration: widget.inputDecoration.copyWith(
-                      hintText: 'Paste adapted JSON from ChatGPT here…',
-                    ),
-                  ),
-                  if (widget.appState.planError != null) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.errorContainer,
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
-                          color: AppColors.error.withOpacity(0.32),
-                        ),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            CupertinoIcons.exclamationmark_triangle_fill,
-                            size: 14,
-                            color: AppColors.error,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              widget.appState.planError!,
-                              style: AppTypography.bodySm.copyWith(
-                                color: AppColors.error,
-                              ),
-                            ),
-                          ),
-                        ],
+                        style: AppTypography.headlineLg,
                       ),
                     ),
                   ],
-                  const SizedBox(height: 18),
-                  Wrap(
-                    alignment: WrapAlignment.end,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      MacPushButton(
-                        label: 'Cancel',
-                        onPressed: isGenerating
-                            ? null
-                            : () {
-                                widget.appState.clearPlanError();
-                                Navigator.of(context).pop(false);
-                              },
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Copy the adaptation prompt (with your Garmin adherence, CTL/ATL/TSB, Slack MCP instructions, and current plan JSON) into your preferred AI assistant, then paste the adapted JSON below. Past, completed, and skipped workouts are preserved verbatim.',
+                  style: AppTypography.bodySm,
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  '1. Optional Athlete Feedback',
+                  style: AppTypography.headlineSm,
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _feedbackController,
+                  minLines: 2,
+                  maxLines: 3,
+                  style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
+                  decoration: InputDecoration(
+                    hintText:
+                        'e.g. "Missed Tuesday run, legs feel heavy, cap weekend ride at 2h"',
+                    hintStyle: AppTypography.bodySm.copyWith(color: AppColors.outline),
+                    filled: true,
+                    fillColor: AppColors.surfaceLowest,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: AppColors.borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: AppColors.borderSubtle),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: MacPushButton(
+                    label: _copiedPrompt
+                        ? 'Copied Adapt Skill/Prompt'
+                        : 'Copy Adapt Skill/Prompt',
+                    icon: _copiedPrompt
+                        ? CupertinoIcons.checkmark_circle_fill
+                        : CupertinoIcons.doc_on_doc,
+                    isPrimary: !_copiedPrompt,
+                    onPressed: _copyAdaptPrompt,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Text(
+                      '2. Paste Adapted JSON',
+                      style: AppTypography.headlineSm,
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        MacPushButton(
+                          label: 'Paste from Clipboard',
+                          icon: CupertinoIcons.doc_on_clipboard,
+                          onPressed: _pasteFromClipboard,
+                        ),
+                        if (_jsonController.text.isNotEmpty)
+                          MacPushButton(
+                            label: 'Clear',
+                            onPressed: () => setState(() {
+                              _jsonController.clear();
+                              _error = null;
+                            }),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _jsonController,
+                  minLines: 5,
+                  maxLines: 8,
+                  onChanged: (_) => setState(() {}),
+                  style: AppTypography.telemetrySm.copyWith(
+                    color: AppColors.onSurface,
+                    fontSize: 12,
+                  ),
+                  decoration: InputDecoration(
+                    hintText:
+                        'Paste adapted plan JSON from your AI assistant (raw JSON or ```json ... ``` code block)…',
+                    hintStyle: AppTypography.bodySm.copyWith(color: AppColors.outline),
+                    filled: true,
+                    fillColor: AppColors.surfaceLowest,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: AppColors.borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: AppColors.borderSubtle),
+                    ),
+                  ),
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: AppColors.error.withOpacity(0.32),
                       ),
-                      MacPushButton(
-                        label: 'Import Adapted JSON',
-                        icon: CupertinoIcons.arrow_down_doc,
-                        onPressed: isGenerating
-                            ? null
-                            : () async {
-                                final active = widget.appState.activeTrainingPlan;
-                                if (active == null) return;
-                                final adapted =
-                                    widget.appState.importTrainingPlanFromText(
-                                  _importAdaptedController.text,
-                                  config: active.config,
-                                  asAdaptation: true,
-                                );
-                                if (adapted == null) return;
-                                await widget.appState
-                                    .applyGeneratedPlan(adapted);
-                                if (context.mounted) {
-                                  Navigator.of(context).pop(true);
-                                }
-                              },
-                      ),
-                      MacPushButton(
-                        label: isGenerating ? 'Adapting…' : 'Adapt Plan',
-                        icon: CupertinoIcons.wand_stars,
-                        isPrimary: true,
-                        isLoading: isGenerating,
-                        onPressed: isGenerating
-                            ? null
-                            : () async {
-                                final success =
-                                    await widget.appState.adaptRemainingPlan(
-                                  userFeedback: _feedbackController.text.trim(),
-                                );
-                                if (context.mounted && success) {
-                                  Navigator.of(context).pop(true);
-                                }
-                              },
-                      ),
-                    ],
+                    ),
+                    child: Text(
+                      _error!,
+                      style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                    ),
                   ),
                 ],
-              ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    MacPushButton(
+                      label: 'Cancel',
+                      onPressed: _importing
+                          ? null
+                          : () {
+                              widget.appState.clearPlanError();
+                              Navigator.of(context).pop(false);
+                            },
+                    ),
+                    const SizedBox(width: 8),
+                    MacPushButton(
+                      label: _importing ? 'Importing…' : 'Import Adapted Plan',
+                      icon: CupertinoIcons.checkmark_seal_fill,
+                      isPrimary: true,
+                      isLoading: _importing,
+                      onPressed: _importing ? null : _importAdaptedPlan,
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
