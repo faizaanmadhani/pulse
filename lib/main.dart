@@ -72,7 +72,11 @@ class _PulseTrainingAppState extends State<PulseTrainingApp>
       _shownPairingRequestKey = null;
       final dialogCtx = _pairingDialogContext;
       if (_isPairingDialogOpen && dialogCtx != null && dialogCtx.mounted) {
-        Navigator.of(dialogCtx).pop(false);
+        _pairingDialogContext = null;
+        final route = ModalRoute.of(dialogCtx);
+        if (route != null && route.isCurrent && Navigator.of(dialogCtx).canPop()) {
+          Navigator.of(dialogCtx).pop(false);
+        }
       }
       return;
     }

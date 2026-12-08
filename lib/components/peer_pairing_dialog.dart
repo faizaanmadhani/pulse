@@ -56,18 +56,22 @@ class _PeerPairingDialogState extends State<PeerPairingDialog> {
     return raw;
   }
 
+  void _popIfCurrent(bool result) {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && route.isCurrent && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(result);
+    }
+  }
+
   Future<void> _handleConfirm() async {
     if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
     try {
       final paired = await widget.onConfirm();
-      if (mounted) {
-        Navigator.of(context).pop(paired);
-      }
+      _popIfCurrent(paired);
     } catch (_) {
-      if (mounted) {
-        Navigator.of(context).pop(false);
-      }
+      _popIfCurrent(false);
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -80,13 +84,9 @@ class _PeerPairingDialogState extends State<PeerPairingDialog> {
     setState(() => _isSubmitting = true);
     try {
       await widget.onDecline();
-      if (mounted) {
-        Navigator.of(context).pop(false);
-      }
+      _popIfCurrent(false);
     } catch (_) {
-      if (mounted) {
-        Navigator.of(context).pop(false);
-      }
+      _popIfCurrent(false);
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);

@@ -259,7 +259,7 @@ class LanSyncService extends ChangeNotifier {
     http.Client? httpClient,
     InternetAddress? bindAddress,
     Duration debounceDuration = const Duration(seconds: 2),
-    this.appVersion = '1.5.1',
+    this.appVersion = '1.5.2',
     this.buildLocalBundle,
     this.onMergeRemoteBundle,
     this.onIncomingPairingRequest,
