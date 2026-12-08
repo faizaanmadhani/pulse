@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -101,23 +102,28 @@ class _MobileShellState extends State<MobileShell> {
             ? appState.currentNavIndex
             : _lastPrimaryTabIndex;
 
-    return Scaffold(
-      backgroundColor: AppColors.surfaceLowest,
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildTopBar(context, appState),
-          Expanded(
-            child: MediaQuery.removePadding(
-              context: context,
-              removeTop: true,
-              removeBottom: true,
-              child: widget.child,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: appState.isDarkMode
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        backgroundColor: AppColors.surfaceLowest,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildTopBar(context, appState),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                removeBottom: true,
+                child: widget.child,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
+        bottomNavigationBar: _buildTabBar(context, currentTabIndex),
       ),
-      bottomNavigationBar: _buildTabBar(context, currentTabIndex),
     );
   }
 
@@ -194,6 +200,16 @@ class _MobileShellState extends State<MobileShell> {
                     color: AppColors.accent,
                     onTap: () => showGarminSignInDialog(context, appState),
                   ),
+                _MobileIconButton(
+                  icon: appState.isDarkMode
+                      ? CupertinoIcons.sun_max
+                      : CupertinoIcons.moon,
+                  tooltip: appState.isDarkMode
+                      ? 'Switch to Light Mode'
+                      : 'Switch to Dark Mode',
+                  color: AppColors.onSurfaceVariant,
+                  onTap: appState.toggleDarkMode,
+                ),
                 _MobileIconButton(
                   icon: CupertinoIcons.arrow_2_circlepath,
                   tooltip: 'Devices',
