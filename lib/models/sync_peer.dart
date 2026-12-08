@@ -290,6 +290,8 @@ class SyncBundle {
   final SyncSessionEnvelope? garminSession;
   final SyncSessionEnvelope? stravaSession;
   final SyncPreferences? preferences;
+  final List<Map<String, dynamic>> raceGoals;
+  final DateTime? raceGoalsUpdatedAt;
 
   SyncBundle({
     this.schemaVersion = currentSchemaVersion,
@@ -304,6 +306,8 @@ class SyncBundle {
     this.garminSession,
     this.stravaSession,
     this.preferences,
+    this.raceGoals = const [],
+    this.raceGoalsUpdatedAt,
   }) : planUpdatedAt = planUpdatedAt ??
             {
               for (final plan in trainingPlans) plan.id: plan.updatedAt,
@@ -325,6 +329,8 @@ class SyncBundle {
     bool clearStravaSession = false,
     SyncPreferences? preferences,
     bool clearPreferences = false,
+    List<Map<String, dynamic>>? raceGoals,
+    DateTime? raceGoalsUpdatedAt,
   }) {
     return SyncBundle(
       schemaVersion: schemaVersion ?? this.schemaVersion,
@@ -342,6 +348,8 @@ class SyncBundle {
       stravaSession:
           clearStravaSession ? null : (stravaSession ?? this.stravaSession),
       preferences: clearPreferences ? null : (preferences ?? this.preferences),
+      raceGoals: raceGoals ?? this.raceGoals,
+      raceGoalsUpdatedAt: raceGoalsUpdatedAt ?? this.raceGoalsUpdatedAt,
     );
   }
 
@@ -363,6 +371,8 @@ class SyncBundle {
         'garminSession': garminSession?.toJson(),
         'stravaSession': stravaSession?.toJson(),
         'preferences': preferences?.toJson(),
+        'raceGoals': raceGoals,
+        'raceGoalsUpdatedAt': raceGoalsUpdatedAt?.toUtc().toIso8601String(),
       };
 
   factory SyncBundle.fromJson(Map<String, dynamic> json) {
@@ -425,6 +435,18 @@ class SyncBundle {
         ? SyncPreferences.fromJson(Map<String, dynamic>.from(rawPrefs))
         : null;
 
+    final rawRaceGoals = json['raceGoals'];
+    final raceGoals = <Map<String, dynamic>>[];
+    if (rawRaceGoals is List) {
+      for (final item in rawRaceGoals) {
+        if (item is Map) {
+          raceGoals.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+    final raceGoalsUpdatedAt =
+        _parseNullableDateTime(json['raceGoalsUpdatedAt']);
+
     return SyncBundle(
       schemaVersion: (json['schemaVersion'] as num?)?.toInt() ??
           currentSchemaVersion,
@@ -440,6 +462,8 @@ class SyncBundle {
       garminSession: garminSession,
       stravaSession: stravaSession,
       preferences: preferences,
+      raceGoals: raceGoals,
+      raceGoalsUpdatedAt: raceGoalsUpdatedAt,
     );
   }
 }

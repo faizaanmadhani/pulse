@@ -64,6 +64,7 @@ class AppState extends ChangeNotifier {
   bool _isDisposed = false;
 
   DateTime? _preferencesUpdatedAt;
+  DateTime? _raceGoalsUpdatedAt;
   DateTime? _garminSessionUpdatedAt;
   DateTime? _garminSignedOutAt;
   DateTime? _stravaSessionUpdatedAt;
@@ -2536,18 +2537,22 @@ class AppState extends ChangeNotifier {
       ),
     );
     raceTargets.sort((a, b) => a.raceDate.compareTo(b.raceDate));
+    _raceGoalsUpdatedAt = DateTime.now().toUtc();
     _persistRaceGoals();
     notifyListeners();
+    _lanSyncService?.scheduleDebouncedSync();
   }
 
   void removeRaceTarget(String id) {
     raceTargets.removeWhere((t) => t.id == id);
+    _raceGoalsUpdatedAt = DateTime.now().toUtc();
     _persistRaceGoals();
     notifyListeners();
+    _lanSyncService?.scheduleDebouncedSync();
   }
 
-  Future<void> _persistRaceGoals() async {
-    final serialized = raceTargets
+  List<Map<String, dynamic>> _serializeRaceGoals() {
+    return raceTargets
         .map((t) => {
               'id': t.id,
               'name': t.name,
@@ -2556,12 +2561,13 @@ class AppState extends ChangeNotifier {
               'focusDescription': t.focusDescription,
             })
         .toList();
-    await _authStore.saveGoals(serialized);
   }
 
-  Future<void> _loadSavedRaceGoals() async {
-    final raw = await _authStore.loadGoals();
-    if (raw.isEmpty) return;
+  Future<void> _persistRaceGoals() async {
+    await _authStore.saveGoals(_serializeRaceGoals());
+  }
+
+  List<RaceTarget> _parseRaceGoals(List<Map<String, dynamic>> raw) {
     final loaded = <RaceTarget>[];
     for (final item in raw) {
       final name = item['name']?.toString() ?? '';
@@ -2595,7 +2601,17 @@ class AppState extends ChangeNotifier {
       );
     }
     loaded.sort((a, b) => a.raceDate.compareTo(b.raceDate));
+    return loaded;
+  }
+
+  Future<void> _loadSavedRaceGoals() async {
+    final raw = await _authStore.loadGoals();
+    if (raw.isEmpty) return;
+    final loaded = _parseRaceGoals(raw);
     raceTargets = loaded;
+    if (loaded.isNotEmpty) {
+      _raceGoalsUpdatedAt ??= DateTime.now().toUtc();
+    }
     notifyListeners();
   }
 
@@ -2832,6 +2848,8 @@ class AppState extends ChangeNotifier {
         useMetricUnits: _unitSystem == UnitSystem.metric,
         updatedAt: _preferencesUpdatedAt,
       ),
+      raceGoals: _serializeRaceGoals(),
+      raceGoalsUpdatedAt: _raceGoalsUpdatedAt,
     );
   }
 
@@ -2982,6 +3000,14 @@ class AppState extends ChangeNotifier {
         }
       }
       _preferencesUpdatedAt = mergedPrefs.updatedAt;
+    }
+
+    if (merged.raceGoals.isNotEmpty || merged.raceGoalsUpdatedAt != null) {
+      raceTargets = _parseRaceGoals(merged.raceGoals);
+      _raceGoalsUpdatedAt = merged.raceGoalsUpdatedAt;
+      try {
+        await _persistRaceGoals();
+      } catch (_) {}
     }
 
     if (!_isDisposed) {

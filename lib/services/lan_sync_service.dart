@@ -605,7 +605,7 @@ class LanSyncService extends ChangeNotifier {
 
     try {
       final localBundle = await _buildLocalBundleOrDefault();
-      final encryptedRequest = SyncCrypto.encryptPayload(
+      final encryptedRequest = await SyncCrypto.encryptPayloadAsync(
         jsonEncode(localBundle.toJson()),
         record.sharedSecretBase64,
       );
@@ -635,7 +635,7 @@ class LanSyncService extends ChangeNotifier {
         throw const FormatException('Missing encrypted sync response envelope.');
       }
 
-      final decryptedJson = SyncCrypto.decryptPayload(
+      final decryptedJson = await SyncCrypto.decryptPayloadAsync(
         encryptedResponse,
         record.sharedSecretBase64,
       );
@@ -974,7 +974,7 @@ class LanSyncService extends ChangeNotifier {
 
     final String plaintext;
     try {
-      plaintext = SyncCrypto.decryptPayload(
+      plaintext = await SyncCrypto.decryptPayloadAsync(
         envelope,
         record.sharedSecretBase64,
       );
@@ -1013,7 +1013,7 @@ class LanSyncService extends ChangeNotifier {
     _pairedRecords[record.deviceId] = updatedRecord;
     notifyListeners();
 
-    final encryptedResponse = SyncCrypto.encryptPayload(
+    final encryptedResponse = await SyncCrypto.encryptPayloadAsync(
       jsonEncode(consolidation.mergedBundle.toJson()),
       record.sharedSecretBase64,
     );

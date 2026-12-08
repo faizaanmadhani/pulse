@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -85,13 +87,14 @@ class SyncCrypto {
     return base64Encode(secretBytes);
   }
 
-  /// Encrypts [plaintext] using [sharedSecretBase64] and returns a JSON
-  /// envelope containing a random 16-byte nonce, UTC millisecond timestamp,
-  /// SHA-256 CTR ciphertext, and HMAC-SHA256 authentication tag.
+  /// Encrypts [plaintext] using [sharedSecretBase64] with gzip compression and
+  /// returns a JSON envelope containing a random 16-byte nonce, UTC millisecond
+  /// timestamp, SHA-256 CTR ciphertext, and HMAC-SHA256 authentication tag.
   static String encryptPayload(
     String plaintext,
     String sharedSecretBase64, {
     DateTime? now,
+    bool compress = true,
   }) {
     final secret = _decodeSecret(sharedSecretBase64);
     final nonce = Uint8List(16);
@@ -101,17 +104,54 @@ class SyncCrypto {
 
     final timestampMs = (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
     final keys = _deriveMessageKeys(secret, nonce);
-    final plaintextBytes = utf8.encode(plaintext);
-    final ciphertext = _xorCtrStream(keys.encKey, nonce, plaintextBytes);
+    final utf8Bytes = utf8.encode(plaintext);
+    final payloadBytes = compress ? gzip.encode(utf8Bytes) : utf8Bytes;
+    final ciphertext = _xorCtrStream(keys.encKey, nonce, payloadBytes);
     final tag = _computeTag(keys.macKey, nonce, timestampMs, ciphertext);
 
     return jsonEncode({
       'v': 1,
+      if (compress) 'gz': true,
       'nonce': base64Encode(nonce),
       'ts': timestampMs,
       'ct': base64Encode(ciphertext),
       'tag': base64Encode(tag),
     });
+  }
+
+  /// Offloads gzip compression and authenticated encryption to a background
+  /// isolate so large telemetry payloads never jank the UI thread.
+  static Future<String> encryptPayloadAsync(
+    String plaintext,
+    String sharedSecretBase64, {
+    DateTime? now,
+    bool compress = true,
+  }) {
+    return Isolate.run(
+      () => encryptPayload(
+        plaintext,
+        sharedSecretBase64,
+        now: now,
+        compress: compress,
+      ),
+    );
+  }
+
+  /// Offloads authenticated decryption and decompression to a background isolate.
+  static Future<String> decryptPayloadAsync(
+    String envelopeJson,
+    String sharedSecretBase64, {
+    DateTime? now,
+    Duration maxClockSkew = const Duration(minutes: 5),
+  }) {
+    return Isolate.run(
+      () => decryptPayload(
+        envelopeJson,
+        sharedSecretBase64,
+        now: now,
+        maxClockSkew: maxClockSkew,
+      ),
+    );
   }
 
   /// Verifies the HMAC-SHA256 tag (in constant time) and replay/clock-skew
@@ -179,9 +219,11 @@ class SyncCrypto {
       throw const SyncCryptoException('HMAC verification failed');
     }
 
-    final plaintextBytes = _xorCtrStream(keys.encKey, nonce, ciphertext);
+    final decryptedBytes = _xorCtrStream(keys.encKey, nonce, ciphertext);
+    final isGzipped = decoded['gz'] == true;
     try {
-      return utf8.decode(plaintextBytes);
+      final rawBytes = isGzipped ? gzip.decode(decryptedBytes) : decryptedBytes;
+      return utf8.decode(rawBytes);
     } catch (_) {
       throw const SyncCryptoException('Decrypted payload is not valid UTF-8');
     }

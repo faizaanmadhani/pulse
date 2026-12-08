@@ -120,6 +120,14 @@ class SyncConsolidator {
       remote: remote.preferences,
     );
 
+    // 7. Merge race goals (newer timestamp wins; non-empty wins over empty if no newer delete).
+    final raceGoalsMerge = _mergeRaceGoals(
+      localGoals: local.raceGoals,
+      localUpdatedAt: local.raceGoalsUpdatedAt,
+      remoteGoals: remote.raceGoals,
+      remoteUpdatedAt: remote.raceGoalsUpdatedAt,
+    );
+
     final localChanged = activityMerge.localChanged ||
         deviceMerge.localChanged ||
         profileMerge.localChanged ||
@@ -127,7 +135,8 @@ class SyncConsolidator {
         mergedEnrichments.length != localSnap.stravaEnrichments.length ||
         planMerge.localChanged ||
         tokensUpdated > 0 ||
-        prefsMerge.localChanged;
+        prefsMerge.localChanged ||
+        raceGoalsMerge.localChanged;
 
     final mergedBundle = SyncBundle(
       schemaVersion: SyncBundle.currentSchemaVersion,
@@ -142,6 +151,8 @@ class SyncConsolidator {
       garminSession: garminMerge.envelope,
       stravaSession: stravaMerge.envelope,
       preferences: prefsMerge.preferences,
+      raceGoals: raceGoalsMerge.goals,
+      raceGoalsUpdatedAt: raceGoalsMerge.updatedAt,
     );
 
     return ConsolidationResult(
@@ -151,6 +162,73 @@ class SyncConsolidator {
       plansUpdated: planMerge.plansUpdated,
       tokensUpdated: tokensUpdated,
     );
+  }
+
+  static ({
+    List<Map<String, dynamic>> goals,
+    DateTime? updatedAt,
+    bool localChanged,
+  }) _mergeRaceGoals({
+    required List<Map<String, dynamic>> localGoals,
+    required DateTime? localUpdatedAt,
+    required List<Map<String, dynamic>> remoteGoals,
+    required DateTime? remoteUpdatedAt,
+  }) {
+    if (localGoals.isEmpty && remoteGoals.isEmpty) {
+      return (
+        goals: const [],
+        updatedAt: _maxDateTime(localUpdatedAt, remoteUpdatedAt),
+        localChanged: false,
+      );
+    }
+
+    final remoteNewer = _isStrictlyNewer(remoteUpdatedAt, localUpdatedAt);
+    final localNewer = _isStrictlyNewer(localUpdatedAt, remoteUpdatedAt);
+
+    if (remoteNewer) {
+      return (
+        goals: List<Map<String, dynamic>>.from(remoteGoals),
+        updatedAt: remoteUpdatedAt,
+        localChanged: !_raceGoalsEqual(localGoals, remoteGoals),
+      );
+    }
+    if (localNewer) {
+      return (
+        goals: List<Map<String, dynamic>>.from(localGoals),
+        updatedAt: localUpdatedAt,
+        localChanged: false,
+      );
+    }
+    // Equal or missing timestamps: prefer non-empty remote if local is empty.
+    if (localGoals.isEmpty && remoteGoals.isNotEmpty) {
+      return (
+        goals: List<Map<String, dynamic>>.from(remoteGoals),
+        updatedAt: remoteUpdatedAt ?? localUpdatedAt ?? DateTime.now().toUtc(),
+        localChanged: true,
+      );
+    }
+    return (
+      goals: List<Map<String, dynamic>>.from(localGoals),
+      updatedAt: localUpdatedAt ?? remoteUpdatedAt,
+      localChanged: false,
+    );
+  }
+
+  static bool _raceGoalsEqual(
+    List<Map<String, dynamic>> a,
+    List<Map<String, dynamic>> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i]['id'] != b[i]['id'] ||
+          a[i]['name'] != b[i]['name'] ||
+          a[i]['tier'] != b[i]['tier'] ||
+          a[i]['raceDate'] != b[i]['raceDate'] ||
+          a[i]['focusDescription'] != b[i]['focusDescription']) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------------------
