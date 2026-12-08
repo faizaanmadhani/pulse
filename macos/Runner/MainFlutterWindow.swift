@@ -1,9 +1,11 @@
 import Cocoa
 import FlutterMacOS
+import Network
 import WebKit
 
 class MainFlutterWindow: NSWindow {
   private var activeAuthController: GarminWebAuthController?
+  private var lanDiscoveryManager: AnyObject?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -33,6 +35,26 @@ class MainFlutterWindow: NSWindow {
         self.presentGarminWebSignIn(domain: domain, result: result)
       } else {
         result(FlutterMethodNotImplemented)
+      }
+    }
+
+    let lanChannel = FlutterMethodChannel(
+      name: "com.pulse.training/lan_discovery",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    if #available(macOS 10.15, *) {
+      let lanManager = LanDiscoveryManager(channel: lanChannel)
+      self.lanDiscoveryManager = lanManager
+      lanChannel.setMethodCallHandler { [weak lanManager] call, result in
+        guard let lanManager = lanManager else {
+          result(FlutterError(code: "UNAVAILABLE", message: "LAN discovery unavailable.", details: nil))
+          return
+        }
+        lanManager.handle(call: call, result: result)
+      }
+    } else {
+      lanChannel.setMethodCallHandler { _, result in
+        result(FlutterError(code: "UNSUPPORTED", message: "LAN discovery requires macOS 10.15 or later.", details: nil))
       }
     }
 
@@ -195,5 +217,296 @@ private class GarminWebAuthController: NSObject, WKNavigationDelegate, NSWindowD
 
   func windowWillClose(_ notification: Notification) {
     finish(.cancelled)
+  }
+}
+
+@available(macOS 10.15, *)
+private final class LanDiscoveryManager {
+  private static let serviceType = "_pulse-sync._tcp"
+
+  private let channel: FlutterMethodChannel
+  private let queue = DispatchQueue(label: "com.pulse.training.lan_discovery")
+  private var listener: NWListener?
+  private var browser: NWBrowser?
+  private var pendingConnections: [ObjectIdentifier: NWConnection] = [:]
+  private var endpointDeviceIds: [String: String] = [:]
+
+  init(channel: FlutterMethodChannel) {
+    self.channel = channel
+  }
+
+  func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "getDeviceName":
+      let name = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+      DispatchQueue.main.async {
+        result(name)
+      }
+    case "startAdvertising":
+      let args = call.arguments as? [String: Any] ?? [:]
+      startAdvertising(args: args, result: result)
+    case "stopAdvertising":
+      stopAdvertising(result: result)
+    case "startBrowsing":
+      startBrowsing(result: result)
+    case "stopBrowsing":
+      stopBrowsing(result: result)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func startAdvertising(args: [String: Any], result: @escaping FlutterResult) {
+    guard let deviceId = args["deviceId"] as? String, !deviceId.isEmpty,
+          let deviceName = args["deviceName"] as? String,
+          let platform = args["platform"] as? String,
+          let port = (args["port"] as? NSNumber)?.intValue ?? (args["port"] as? Int),
+          let appVersion = args["appVersion"] as? String else {
+      result(FlutterError(code: "INVALID_ARGS", message: "Missing advertising parameters.", details: nil))
+      return
+    }
+
+    queue.async { [weak self] in
+      guard let self = self else { return }
+      self.listener?.cancel()
+      self.listener = nil
+
+      do {
+        let listener = try NWListener(using: .tcp)
+        var txtRecord = NWTXTRecord()
+        txtRecord["deviceId"] = deviceId
+        txtRecord["deviceName"] = deviceName
+        txtRecord["platform"] = platform
+        txtRecord["port"] = "\(port)"
+        txtRecord["appVersion"] = appVersion
+
+        let serviceName = "Pulse-\(deviceId.prefix(8))"
+        listener.service = NWListener.Service(
+          name: serviceName,
+          type: Self.serviceType,
+          domain: "local.",
+          txtRecord: txtRecord
+        )
+        listener.newConnectionHandler = { connection in
+          connection.cancel()
+        }
+
+        var completed = false
+        listener.stateUpdateHandler = { state in
+          switch state {
+          case .ready:
+            if !completed {
+              completed = true
+              DispatchQueue.main.async { result(true) }
+            }
+          case .failed(let error):
+            if !completed {
+              completed = true
+              DispatchQueue.main.async {
+                result(FlutterError(code: "ADVERTISE_FAILED", message: error.localizedDescription, details: nil))
+              }
+            }
+          case .cancelled:
+            if !completed {
+              completed = true
+              DispatchQueue.main.async { result(false) }
+            }
+          default:
+            break
+          }
+        }
+
+        self.listener = listener
+        listener.start(queue: self.queue)
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "ADVERTISE_ERROR", message: error.localizedDescription, details: nil))
+        }
+      }
+    }
+  }
+
+  private func stopAdvertising(result: @escaping FlutterResult) {
+    queue.async { [weak self] in
+      self?.listener?.cancel()
+      self?.listener = nil
+      DispatchQueue.main.async { result(true) }
+    }
+  }
+
+  private func startBrowsing(result: @escaping FlutterResult) {
+    queue.async { [weak self] in
+      guard let self = self else { return }
+      self.cancelBrowserLocked()
+
+      let params = NWParameters.tcp
+      params.includePeerToPeer = true
+      let browser = NWBrowser(
+        for: .bonjourWithTXTRecord(type: Self.serviceType, domain: "local."),
+        using: params
+      )
+
+      browser.browseResultsChangedHandler = { [weak self] _, changes in
+        guard let self = self else { return }
+        for change in changes {
+          switch change {
+          case .added(let browseResult):
+            self.resolveAndEmit(browseResult)
+          case .changed(old: _, new: let browseResult, flags: _):
+            self.resolveAndEmit(browseResult)
+          case .removed(let browseResult):
+            self.handleRemoved(browseResult)
+          case .identical:
+            break
+          @unknown default:
+            break
+          }
+        }
+      }
+
+      var completed = false
+      browser.stateUpdateHandler = { state in
+        switch state {
+        case .ready:
+          if !completed {
+            completed = true
+            DispatchQueue.main.async { result(true) }
+          }
+        case .failed(let error):
+          if !completed {
+            completed = true
+            DispatchQueue.main.async {
+              result(FlutterError(code: "BROWSE_FAILED", message: error.localizedDescription, details: nil))
+            }
+          }
+        case .cancelled:
+          if !completed {
+            completed = true
+            DispatchQueue.main.async { result(false) }
+          }
+        default:
+          break
+        }
+      }
+
+      self.browser = browser
+      browser.start(queue: self.queue)
+    }
+  }
+
+  private func stopBrowsing(result: @escaping FlutterResult) {
+    queue.async { [weak self] in
+      self?.cancelBrowserLocked()
+      DispatchQueue.main.async { result(true) }
+    }
+  }
+
+  private func cancelBrowserLocked() {
+    browser?.cancel()
+    browser = nil
+    for (_, conn) in pendingConnections {
+      conn.cancel()
+    }
+    pendingConnections.removeAll()
+    endpointDeviceIds.removeAll()
+  }
+
+  private func extractTxt(_ metadata: NWBrowser.Result.Metadata) -> [String: String] {
+    guard case .bonjour(let txtRecord) = metadata else {
+      return [:]
+    }
+    var dict: [String: String] = [:]
+    for key in ["deviceId", "deviceName", "platform", "port", "appVersion"] {
+      if let value = txtRecord[key] {
+        dict[key] = value
+      }
+    }
+    return dict
+  }
+
+  private func endpointKey(_ endpoint: NWEndpoint) -> String {
+    return "\(endpoint)"
+  }
+
+  private func resolveAndEmit(_ browseResult: NWBrowser.Result) {
+    let txt = extractTxt(browseResult.metadata)
+    let epKey = endpointKey(browseResult.endpoint)
+    if let deviceId = txt["deviceId"], !deviceId.isEmpty {
+      endpointDeviceIds[epKey] = deviceId
+    }
+
+    let connection = NWConnection(to: browseResult.endpoint, using: .tcp)
+    let connId = ObjectIdentifier(connection)
+    pendingConnections[connId] = connection
+
+    var resolved = false
+    connection.stateUpdateHandler = { [weak self, weak connection] state in
+      guard let self = self, let connection = connection else { return }
+      switch state {
+      case .preparing, .ready:
+        if !resolved,
+           case .hostPort(let host, let endpointPort) = connection.currentPath?.remoteEndpoint,
+           let hostString = self.formatHost(host) {
+          resolved = true
+          self.pendingConnections.removeValue(forKey: connId)
+          connection.cancel()
+
+          let port = Int(txt["port"] ?? "") ?? Int(endpointPort.rawValue)
+          var serviceName = ""
+          if case .service(let name, _, _, _) = browseResult.endpoint {
+            serviceName = name
+          }
+          let payload: [String: Any] = [
+            "deviceId": txt["deviceId"] ?? serviceName,
+            "deviceName": txt["deviceName"] ?? serviceName,
+            "platform": txt["platform"] ?? "unknown",
+            "host": hostString,
+            "port": port,
+            "appVersion": txt["appVersion"] ?? "",
+          ]
+          DispatchQueue.main.async {
+            self.channel.invokeMethod("onPeerFound", arguments: payload)
+          }
+        }
+      case .failed, .cancelled:
+        self.pendingConnections.removeValue(forKey: connId)
+      default:
+        break
+      }
+    }
+    connection.start(queue: queue)
+  }
+
+  private func handleRemoved(_ browseResult: NWBrowser.Result) {
+    let txt = extractTxt(browseResult.metadata)
+    let epKey = endpointKey(browseResult.endpoint)
+    var serviceName = ""
+    if case .service(let name, _, _, _) = browseResult.endpoint {
+      serviceName = name
+    }
+    let deviceId = txt["deviceId"] ?? endpointDeviceIds.removeValue(forKey: epKey) ?? serviceName
+    let deviceName = txt["deviceName"] ?? serviceName
+    DispatchQueue.main.async {
+      self.channel.invokeMethod("onPeerLost", arguments: [
+        "deviceId": deviceId,
+        "deviceName": deviceName,
+      ])
+    }
+  }
+
+  private func formatHost(_ host: NWEndpoint.Host) -> String? {
+    switch host {
+    case .ipv4(let addr):
+      let bytes = [UInt8](addr.rawValue)
+      guard bytes.count == 4 else { return nil }
+      return "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
+    case .ipv6(let addr):
+      let raw = "\(addr)"
+      return raw.split(separator: "%").first.map(String.init)
+    case .name(let name, _):
+      return name
+    @unknown default:
+      return nil
+    }
   }
 }

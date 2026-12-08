@@ -97,7 +97,7 @@ class StravaAuthStore {
     await file.parent.create(recursive: true);
     await file.writeAsString(jsonEncode(session.toJson()));
     // Best-effort restrict file permissions to current user (0600) on macOS/Linux.
-    if (!Platform.isWindows) {
+    if (!Platform.isWindows && !Platform.isIOS) {
       try {
         await Process.run('chmod', ['600', file.path]);
       } catch (_) {}

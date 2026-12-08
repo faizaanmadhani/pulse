@@ -193,6 +193,7 @@ class UpdateService {
   /// Queries GitHub Releases `/latest` and returns [AppUpdateInfo] if a newer
   /// release exists, or `null` if already up to date.
   Future<AppUpdateInfo?> checkForUpdate({String? currentVersion}) async {
+    if (!Platform.isMacOS) return null;
     final current = normalizeVersion(currentVersion ?? resolveCurrentVersion());
     final uri = Uri.https(
       'api.github.com',
@@ -273,9 +274,7 @@ class UpdateService {
     void Function(double progress, String status)? onProgress,
     bool exitAfterSpawn = true,
   }) async {
-    if (!Platform.isMacOS) {
-      throw const UpdateException('In-place updates are only supported on macOS.');
-    }
+    if (!Platform.isMacOS) return;
     final url = info.dmgDownloadUrl;
     if (url == null || url.isEmpty) {
       throw const UpdateException(
