@@ -83,7 +83,7 @@ import WebKit
         result(FlutterError(code: "UNAVAILABLE", message: "Root view controller unavailable.", details: nil))
         return
       }
-      self.activeAuthController?.cancelAndClose()
+      self.activeAuthController?.cancelAndClose(animated: false)
 
       let authVC = GarminWebAuthViewController(domain: domain) { [weak self] outcome in
         self?.activeAuthController = nil
@@ -161,7 +161,10 @@ private class GarminWebAuthViewController: UIViewController, WKNavigationDelegat
     self.webView = webView
 
     let ssoEmbed = "https://sso.\(domain)/sso/embed"
-    var comps = URLComponents(string: "https://sso.\(domain)/sso/signin")!
+    guard var comps = URLComponents(string: "https://sso.\(domain)/sso/signin") else {
+      finish(.failure("Invalid Garmin sign-in URL."))
+      return
+    }
     comps.queryItems = [
       URLQueryItem(name: "id", value: "gauth-widget"),
       URLQueryItem(name: "embedWidget", value: "true"),
@@ -183,8 +186,8 @@ private class GarminWebAuthViewController: UIViewController, WKNavigationDelegat
     finish(.cancelled)
   }
 
-  func cancelAndClose() {
-    finish(.cancelled)
+  func cancelAndClose(animated: Bool = true) {
+    finish(.cancelled, animated: animated)
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
@@ -205,7 +208,7 @@ private class GarminWebAuthViewController: UIViewController, WKNavigationDelegat
     return String(unescaped[range])
   }
 
-  private func finish(_ outcome: GarminWebAuthOutcome) {
+  private func finish(_ outcome: GarminWebAuthOutcome, animated: Bool = true) {
     guard !finished else { return }
     finished = true
     let cb = completion
@@ -213,7 +216,7 @@ private class GarminWebAuthViewController: UIViewController, WKNavigationDelegat
     webView?.navigationDelegate = nil
     webView = nil
     if presentingViewController != nil || navigationController?.presentingViewController != nil {
-      dismiss(animated: true) {
+      dismiss(animated: animated) {
         cb?(outcome)
       }
     } else {
@@ -258,6 +261,7 @@ private final class LanDiscoveryManager {
   private let queue = DispatchQueue(label: "com.pulse.training.lan_discovery")
   private var listener: NWListener?
   private var browser: NWBrowser?
+  private var localDeviceId: String?
   private var pendingConnections: [ObjectIdentifier: NWConnection] = [:]
   private var endpointDeviceIds: [String: String] = [:]
 
@@ -299,9 +303,12 @@ private final class LanDiscoveryManager {
       guard let self = self else { return }
       self.listener?.cancel()
       self.listener = nil
+      self.localDeviceId = deviceId
 
       do {
-        let listener = try NWListener(using: .tcp)
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let listener = try NWListener(using: params)
         var txtRecord = NWTXTRecord()
         txtRecord["deviceId"] = deviceId
         txtRecord["deviceName"] = deviceName
@@ -359,6 +366,7 @@ private final class LanDiscoveryManager {
     queue.async { [weak self] in
       self?.listener?.cancel()
       self?.listener = nil
+      self?.localDeviceId = nil
       DispatchQueue.main.async { result(true) }
     }
   }
@@ -385,6 +393,8 @@ private final class LanDiscoveryManager {
             self.resolveAndEmit(browseResult)
           case .removed(let browseResult):
             self.handleRemoved(browseResult)
+          case .identical:
+            break
           @unknown default:
             break
           }
@@ -455,63 +465,106 @@ private final class LanDiscoveryManager {
     return "\(endpoint)"
   }
 
+  private func isLocalService(_ browseResult: NWBrowser.Result, txt: [String: String]) -> Bool {
+    guard let localId = localDeviceId, !localId.isEmpty else { return false }
+    if let txtId = txt["deviceId"], txtId == localId {
+      return true
+    }
+    if case .service(let name, _, _, _) = browseResult.endpoint,
+       name == "Pulse-\(localId.prefix(8))" {
+      return true
+    }
+    return false
+  }
+
   private func resolveAndEmit(_ browseResult: NWBrowser.Result) {
     let txt = extractTxt(browseResult.metadata)
+    if isLocalService(browseResult, txt: txt) {
+      return
+    }
     let epKey = endpointKey(browseResult.endpoint)
     if let deviceId = txt["deviceId"], !deviceId.isEmpty {
       endpointDeviceIds[epKey] = deviceId
     }
 
-    let connection = NWConnection(to: browseResult.endpoint, using: .tcp)
+    let params = NWParameters.tcp
+    params.includePeerToPeer = true
+    if let ipOptions = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+      ipOptions.version = .v4
+    }
+    let connection = NWConnection(to: browseResult.endpoint, using: params)
     let connId = ObjectIdentifier(connection)
     pendingConnections[connId] = connection
 
     var resolved = false
+    let tryEmitFromPath: (NWConnection) -> Bool = { [weak self] conn in
+      guard let self = self,
+            !resolved,
+            case .hostPort(let host, let endpointPort) = conn.currentPath?.remoteEndpoint,
+            let hostString = self.formatHost(host) else {
+        return false
+      }
+      resolved = true
+      self.pendingConnections.removeValue(forKey: connId)
+      conn.cancel()
+
+      let port = Int(txt["port"] ?? "") ?? Int(endpointPort.rawValue)
+      var serviceName = ""
+      if case .service(let name, _, _, _) = browseResult.endpoint {
+        serviceName = name
+      }
+      let payload: [String: Any] = [
+        "deviceId": txt["deviceId"] ?? serviceName,
+        "deviceName": txt["deviceName"] ?? serviceName,
+        "platform": txt["platform"] ?? "unknown",
+        "host": hostString,
+        "port": port,
+        "appVersion": txt["appVersion"] ?? "",
+      ]
+      DispatchQueue.main.async {
+        self.channel.invokeMethod("onPeerFound", arguments: payload)
+      }
+      return true
+    }
+
     connection.stateUpdateHandler = { [weak self, weak connection] state in
       guard let self = self, let connection = connection else { return }
       switch state {
-      case .preparing, .ready:
-        if !resolved,
-           case .hostPort(let host, let endpointPort) = connection.currentPath?.remoteEndpoint,
-           let hostString = self.formatHost(host) {
-          resolved = true
-          self.pendingConnections.removeValue(forKey: connId)
-          connection.cancel()
-
-          let port = Int(txt["port"] ?? "") ?? Int(endpointPort.rawValue)
-          var serviceName = ""
-          if case .service(let name, _, _, _) = browseResult.endpoint {
-            serviceName = name
-          }
-          let payload: [String: Any] = [
-            "deviceId": txt["deviceId"] ?? serviceName,
-            "deviceName": txt["deviceName"] ?? serviceName,
-            "platform": txt["platform"] ?? "unknown",
-            "host": hostString,
-            "port": port,
-            "appVersion": txt["appVersion"] ?? "",
-          ]
-          DispatchQueue.main.async {
-            self.channel.invokeMethod("onPeerFound", arguments: payload)
-          }
-        }
-      case .failed, .cancelled:
+      case .preparing, .waiting, .ready:
+        _ = tryEmitFromPath(connection)
+      case .failed:
+        _ = tryEmitFromPath(connection)
+        self.pendingConnections.removeValue(forKey: connId)
+      case .cancelled:
         self.pendingConnections.removeValue(forKey: connId)
       default:
         break
       }
     }
     connection.start(queue: queue)
+
+    queue.asyncAfter(deadline: .now() + 5.0) { [weak self, weak connection] in
+      guard let self = self, let connection = connection, !resolved else { return }
+      resolved = true
+      self.pendingConnections.removeValue(forKey: connId)
+      connection.cancel()
+    }
   }
 
   private func handleRemoved(_ browseResult: NWBrowser.Result) {
     let txt = extractTxt(browseResult.metadata)
+    if isLocalService(browseResult, txt: txt) {
+      return
+    }
     let epKey = endpointKey(browseResult.endpoint)
     var serviceName = ""
     if case .service(let name, _, _, _) = browseResult.endpoint {
       serviceName = name
     }
     let deviceId = txt["deviceId"] ?? endpointDeviceIds.removeValue(forKey: epKey) ?? serviceName
+    if let localId = localDeviceId, deviceId == localId {
+      return
+    }
     let deviceName = txt["deviceName"] ?? serviceName
     DispatchQueue.main.async {
       self.channel.invokeMethod("onPeerLost", arguments: [
@@ -529,7 +582,11 @@ private final class LanDiscoveryManager {
       return "\(bytes[0]).\(bytes[1]).\(bytes[2]).\(bytes[3])"
     case .ipv6(let addr):
       let raw = "\(addr)"
-      return raw.split(separator: "%").first.map(String.init)
+      let cleaned = raw.split(separator: "%").first.map(String.init) ?? ""
+      if cleaned.isEmpty || cleaned.lowercased().hasPrefix("fe80:") {
+        return nil
+      }
+      return cleaned
     case .name(let name, _):
       return name
     @unknown default:

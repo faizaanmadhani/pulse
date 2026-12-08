@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
@@ -169,7 +171,7 @@ class _TopHudState extends State<TopHud> {
             _buildLanPeerPill(appState),
           ],
 
-          if (appState.availableUpdate != null) ...[
+          if (!Platform.isIOS && appState.availableUpdate != null) ...[
             const SizedBox(width: 8),
             MacPushButton(
               label: appState.isInstallingUpdate

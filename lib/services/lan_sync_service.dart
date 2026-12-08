@@ -229,7 +229,29 @@ class LanSyncService extends ChangeNotifier {
   // Tracks recently confirmed or declined incoming pairing requests so
   // out-of-order confirm HTTP calls from the initiator behave deterministically.
   final Map<String, PendingPairingRequest> _confirmedIncomingRequests = {};
+  final Map<String, Completer<bool>> _incomingPairingDecisions = {};
   final Map<String, DateTime> _declinedPeerIds = {};
+  final Map<String, DateTime> _seenSyncNonces = {};
+  bool _isDisposed = false;
+
+  /// Builds an IPv4/IPv6-safe HTTP [Uri] for a peer host and port.
+  static Uri buildPeerUri(String host, int port, String path) {
+    var sanitized = host.trim();
+    final zoneIdx = sanitized.indexOf('%');
+    if (zoneIdx != -1) {
+      sanitized = sanitized.substring(0, zoneIdx);
+    }
+    final authority = sanitized.contains(':') && !sanitized.startsWith('[')
+        ? '[$sanitized]:$port'
+        : '$sanitized:$port';
+    return Uri.http(authority, path);
+  }
+
+  void _safeNotifyListeners() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
 
   LanSyncService({
     PairedPeerStore? peerStore,
@@ -385,7 +407,7 @@ class LanSyncService extends ChangeNotifier {
     }
 
     final localNonce = SyncCrypto.generateNonce();
-    final uri = Uri.http('${peer.host}:${peer.port}', '/pulse/pair/request');
+    final uri = buildPeerUri(peer.host, peer.port, '/pulse/pair/request');
     final response = await _httpClient
         .post(
           uri,
@@ -452,39 +474,48 @@ class LanSyncService extends ChangeNotifier {
     }
 
     if (!pending.isIncoming) {
-      final uri = Uri.http(
-        '${pending.peerHost}:${pending.peerPort}',
+      final uri = buildPeerUri(
+        pending.peerHost,
+        pending.peerPort,
         '/pulse/pair/confirm',
       );
-      final response = await _httpClient
-          .post(
-            uri,
-            headers: const {'content-type': 'application/json'},
-            body: jsonEncode({
-              'deviceId': _deviceId,
-              'deviceName': _deviceName,
-              'platform': _platform,
-              'verificationCode': pending.verificationCode,
-              'accepted': true,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final remaining = pending.expiresAt.difference(DateTime.now().toUtc());
+      final waitSeconds = remaining.inSeconds.clamp(5, 120);
+      final http.Response response;
+      try {
+        response = await _httpClient
+            .post(
+              uri,
+              headers: const {'content-type': 'application/json'},
+              body: jsonEncode({
+                'deviceId': _deviceId,
+                'deviceName': _deviceName,
+                'platform': _platform,
+                'verificationCode': pending.verificationCode,
+                'accepted': true,
+              }),
+            )
+            .timeout(Duration(seconds: waitSeconds));
+      } catch (e) {
+        _pendingPairingRequest = null;
+        _lastError = 'Pairing failed: $e';
+        _safeNotifyListeners();
+        return false;
+      }
 
       if (response.statusCode != HttpStatus.ok) {
         _pendingPairingRequest = null;
         _lastError = 'Peer declined pairing (${response.statusCode}).';
-        notifyListeners();
+        _safeNotifyListeners();
         return false;
       }
 
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body['paired'] != true) {
         _pendingPairingRequest = null;
-        notifyListeners();
+        _safeNotifyListeners();
         return false;
       }
-    } else {
-      _confirmedIncomingRequests[pending.peerId] = pending;
     }
 
     final secret = SyncCrypto.derivePairingSecret(
@@ -506,7 +537,14 @@ class LanSyncService extends ChangeNotifier {
     _pairedRecords[record.deviceId] = record;
     _pendingPairingRequest = null;
     _lastError = null;
-    notifyListeners();
+    if (pending.isIncoming) {
+      _confirmedIncomingRequests[pending.peerId] = pending;
+      final decision = _incomingPairingDecisions.remove(pending.peerId);
+      if (decision != null && !decision.isCompleted) {
+        decision.complete(true);
+      }
+    }
+    _safeNotifyListeners();
     return true;
   }
 
@@ -520,10 +558,15 @@ class LanSyncService extends ChangeNotifier {
       _confirmedIncomingRequests.remove(pending.peerId);
       _declinedPeerIds[pending.peerId] =
           DateTime.now().toUtc().add(const Duration(minutes: 2));
+      final decision = _incomingPairingDecisions.remove(pending.peerId);
+      if (decision != null && !decision.isCompleted) {
+        decision.complete(false);
+      }
     } else if (pending.peerHost.isNotEmpty && pending.peerPort > 0) {
       try {
-        final uri = Uri.http(
-          '${pending.peerHost}:${pending.peerPort}',
+        final uri = buildPeerUri(
+          pending.peerHost,
+          pending.peerPort,
           '/pulse/pair/confirm',
         );
         await _httpClient
@@ -567,7 +610,7 @@ class LanSyncService extends ChangeNotifier {
         record.sharedSecretBase64,
       );
 
-      final uri = Uri.http('${peer.host}:${peer.port}', '/pulse/sync');
+      final uri = buildPeerUri(peer.host, peer.port, '/pulse/sync');
       final response = await _httpClient
           .post(
             uri,
@@ -577,7 +620,7 @@ class LanSyncService extends ChangeNotifier {
               'envelope': encryptedRequest,
             }),
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 60));
 
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException(
@@ -653,8 +696,22 @@ class LanSyncService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
     _debounceTimer?.cancel();
+    _debounceTimer = null;
+    for (final completer in _incomingPairingDecisions.values) {
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    }
+    _incomingPairingDecisions.clear();
+    if (_isRunning) {
+      _isRunning = false;
+      unawaited(_discoveryAdapter.stopBrowsing());
+      unawaited(_discoveryAdapter.stopAdvertising());
+    }
     _server?.close(force: true);
+    _server = null;
     if (_ownsHttpClient) {
       _httpClient.close();
     }
@@ -744,6 +801,11 @@ class LanSyncService extends ChangeNotifier {
 
     _declinedPeerIds.remove(peerId);
     _confirmedIncomingRequests.remove(peerId);
+    final prevDecision = _incomingPairingDecisions.remove(peerId);
+    if (prevDecision != null && !prevDecision.isCompleted) {
+      prevDecision.complete(false);
+    }
+    _incomingPairingDecisions[peerId] = Completer<bool>();
 
     final localNonce = SyncCrypto.generateNonce();
     final code = SyncCrypto.deriveVerificationCode(
@@ -795,9 +857,13 @@ class LanSyncService extends ChangeNotifier {
     if (!accepted) {
       if (_pendingPairingRequest?.peerId == peerId) {
         _pendingPairingRequest = null;
-        notifyListeners();
+        _safeNotifyListeners();
       }
       _confirmedIncomingRequests.remove(peerId);
+      final decision = _incomingPairingDecisions.remove(peerId);
+      if (decision != null && !decision.isCompleted) {
+        decision.complete(false);
+      }
       await _writeJson(request.response, HttpStatus.ok, {'paired': false});
       return;
     }
@@ -811,10 +877,29 @@ class LanSyncService extends ChangeNotifier {
       return;
     }
 
-    final pending = _pendingPairingRequest?.peerId == peerId
-        ? _pendingPairingRequest
-        : _confirmedIncomingRequests[peerId];
+    final confirmed = _confirmedIncomingRequests[peerId];
+    if (confirmed != null) {
+      if (confirmed.isExpired) {
+        _confirmedIncomingRequests.remove(peerId);
+        await _writeJson(request.response, HttpStatus.gone, {
+          'paired': false,
+          'error': 'Pairing request expired for $peerId',
+        });
+        return;
+      }
+      if (code != confirmed.verificationCode) {
+        await _writeJson(request.response, HttpStatus.forbidden, {
+          'paired': false,
+          'error': 'Verification code mismatch',
+        });
+        return;
+      }
+      await _writeJson(request.response, HttpStatus.ok, {'paired': true});
+      return;
+    }
 
+    final pending =
+        _pendingPairingRequest?.peerId == peerId ? _pendingPairingRequest : null;
     if (pending == null || pending.isExpired) {
       await _writeJson(request.response, HttpStatus.gone, {
         'paired': false,
@@ -823,10 +908,41 @@ class LanSyncService extends ChangeNotifier {
       return;
     }
 
-    if (code.isNotEmpty && code != pending.verificationCode) {
+    if (code != pending.verificationCode) {
       await _writeJson(request.response, HttpStatus.forbidden, {
         'paired': false,
         'error': 'Verification code mismatch',
+      });
+      return;
+    }
+
+    // Responder has not confirmed yet; wait until local user confirms or declines.
+    final decision = _incomingPairingDecisions[peerId];
+    if (decision == null) {
+      await _writeJson(request.response, HttpStatus.gone, {
+        'paired': false,
+        'error': 'No active pairing decision for $peerId',
+      });
+      return;
+    }
+
+    final remaining = pending.expiresAt.difference(DateTime.now().toUtc());
+    if (remaining.isNegative) {
+      await _writeJson(request.response, HttpStatus.gone, {
+        'paired': false,
+        'error': 'Pairing request expired for $peerId',
+      });
+      return;
+    }
+
+    final userConfirmed = await decision.future.timeout(
+      remaining,
+      onTimeout: () => false,
+    );
+    if (!userConfirmed) {
+      await _writeJson(request.response, HttpStatus.forbidden, {
+        'paired': false,
+        'declined': true,
       });
       return;
     }
@@ -867,6 +983,22 @@ class LanSyncService extends ChangeNotifier {
         'error': e.message,
       });
       return;
+    }
+
+    // Reject replayed envelopes within the clock-skew window.
+    final nowUtc = DateTime.now().toUtc();
+    _seenSyncNonces.removeWhere((_, expiresAt) => nowUtc.isAfter(expiresAt));
+    final envelopeMap = jsonDecode(envelope) as Map<String, dynamic>;
+    final envelopeNonce = (envelopeMap['nonce'] as String?) ?? '';
+    if (envelopeNonce.isNotEmpty) {
+      final replayKey = '$senderId:$envelopeNonce';
+      if (_seenSyncNonces.containsKey(replayKey)) {
+        await _writeJson(request.response, HttpStatus.unauthorized, {
+          'error': 'Replayed sync envelope rejected',
+        });
+        return;
+      }
+      _seenSyncNonces[replayKey] = nowUtc.add(const Duration(minutes: 6));
     }
 
     final remoteBundle = SyncBundle.fromJson(

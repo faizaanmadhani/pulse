@@ -64,6 +64,10 @@ class _PeerPairingDialogState extends State<PeerPairingDialog> {
       if (mounted) {
         Navigator.of(context).pop(paired);
       }
+    } catch (_) {
+      if (mounted) {
+        Navigator.of(context).pop(false);
+      }
     } finally {
       if (mounted) {
         setState(() => _isSubmitting = false);
@@ -76,6 +80,10 @@ class _PeerPairingDialogState extends State<PeerPairingDialog> {
     setState(() => _isSubmitting = true);
     try {
       await widget.onDecline();
+      if (mounted) {
+        Navigator.of(context).pop(false);
+      }
+    } catch (_) {
       if (mounted) {
         Navigator.of(context).pop(false);
       }

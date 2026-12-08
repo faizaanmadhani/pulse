@@ -39,6 +39,7 @@ class _PulseTrainingAppState extends State<PulseTrainingApp>
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   String? _shownPairingRequestKey;
   bool _isPairingDialogOpen = false;
+  BuildContext? _pairingDialogContext;
 
   @override
   void initState() {
@@ -67,8 +68,12 @@ class _PulseTrainingAppState extends State<PulseTrainingApp>
 
   void _handleAppStateChanged() {
     final req = _appState.pendingPairingRequest;
-    if (req == null) {
+    if (req == null || req.isExpired) {
       _shownPairingRequestKey = null;
+      final dialogCtx = _pairingDialogContext;
+      if (_isPairingDialogOpen && dialogCtx != null && dialogCtx.mounted) {
+        Navigator.of(dialogCtx).pop(false);
+      }
       return;
     }
     final reqKey = '${req.peerId}:${req.verificationCode}';
@@ -82,22 +87,33 @@ class _PulseTrainingAppState extends State<PulseTrainingApp>
         _isPairingDialogOpen = false;
         return;
       }
+      final currentReq = _appState.pendingPairingRequest;
+      if (currentReq == null ||
+          currentReq.isExpired ||
+          '${currentReq.peerId}:${currentReq.verificationCode}' != reqKey) {
+        _isPairingDialogOpen = false;
+        return;
+      }
       final ctx = _navigatorKey.currentContext;
       if (ctx == null) {
         _isPairingDialogOpen = false;
         return;
       }
       try {
-        await showPeerPairingDialog(
-          ctx,
-          request: req,
-          onConfirm: () async {
-            await _appState.confirmPendingPairing();
-            return true;
+        await showDialog<bool>(
+          context: ctx,
+          barrierDismissible: false,
+          builder: (dialogContext) {
+            _pairingDialogContext = dialogContext;
+            return PeerPairingDialog(
+              request: currentReq,
+              onConfirm: () => _appState.confirmPendingPairing(),
+              onDecline: () => _appState.declinePendingPairing(),
+            );
           },
-          onDecline: () => _appState.declinePendingPairing(),
         );
       } finally {
+        _pairingDialogContext = null;
         _isPairingDialogOpen = false;
       }
     });

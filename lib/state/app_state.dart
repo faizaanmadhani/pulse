@@ -516,6 +516,8 @@ class AppState extends ChangeNotifier {
     final storedStrava = await _stravaStore.load();
     if (storedStrava != null) {
       _stravaSession = storedStrava;
+      _stravaSessionUpdatedAt ??= DateTime.now().toUtc();
+      _stravaSignedOutAt = null;
     }
     final storedChatGpt = await _chatGptAuthStore.load();
     if (storedChatGpt != null) {
@@ -539,6 +541,8 @@ class AppState extends ChangeNotifier {
     }
     _session = stored.session;
     _userProfile = stored.profile;
+    _garminSessionUpdatedAt ??= DateTime.now().toUtc();
+    _garminSignedOutAt = null;
 
     // Hydrate instantly from local disk cache if available
     final cached = await _dataCache.load();
@@ -558,7 +562,11 @@ class AppState extends ChangeNotifier {
         tsbForm: loadStats.tsb ?? cached.profile.tsbForm,
         restingHr: cached.profile.restingHr,
         hrvMs: cached.profile.hrvMs,
+        ftpWatts: cached.profile.ftpWatts,
+        weightKg: cached.profile.weightKg,
         vo2MaxEst: cached.profile.vo2MaxEst,
+        enduranceScore: cached.profile.enduranceScore,
+        hillScore: cached.profile.hillScore,
         dailySteps: cached.profile.dailySteps,
         activeCalories: cached.profile.activeCalories,
       );
@@ -656,6 +664,8 @@ class AppState extends ChangeNotifier {
       }
 
       _session = result.session;
+      _garminSessionUpdatedAt = DateTime.now().toUtc();
+      _garminSignedOutAt = null;
       await _authStore.save(_session!);
       await syncFromGarmin();
       _isAuthenticating = false;
@@ -684,6 +694,8 @@ class AppState extends ChangeNotifier {
         mfaCode: code,
       );
       _session = session;
+      _garminSessionUpdatedAt = DateTime.now().toUtc();
+      _garminSignedOutAt = null;
       _pendingMfa = null;
       await _authStore.save(_session!);
       await syncFromGarmin();
@@ -1135,6 +1147,8 @@ class AppState extends ChangeNotifier {
         code,
       );
       _stravaSession = session;
+      _stravaSessionUpdatedAt = DateTime.now().toUtc();
+      _stravaSignedOutAt = null;
       await _stravaStore.save(session);
       notifyListeners();
       await syncFromStrava();
@@ -1171,6 +1185,8 @@ class AppState extends ChangeNotifier {
         athleteId: athlete.id,
       );
       _stravaSession = session;
+      _stravaSessionUpdatedAt = DateTime.now().toUtc();
+      _stravaSignedOutAt = null;
       await _stravaStore.save(session);
       notifyListeners();
       await syncFromStrava();
@@ -2712,13 +2728,14 @@ class AppState extends ChangeNotifier {
     await service.requestPairing(peer);
   }
 
-  Future<void> confirmPendingPairing() async {
+  Future<bool> confirmPendingPairing() async {
     final service = _lanSyncService;
-    if (service == null) return;
+    if (service == null) return false;
     final paired = await service.confirmPendingPairing();
     if (paired) {
       unawaited(syncWithAllOnlinePeers());
     }
+    return paired;
   }
 
   Future<void> declinePendingPairing() async {
@@ -2858,7 +2875,11 @@ class AppState extends ChangeNotifier {
         tsbForm: loadStats.tsb ?? snap.profile.tsbForm,
         restingHr: snap.profile.restingHr,
         hrvMs: snap.profile.hrvMs,
+        ftpWatts: snap.profile.ftpWatts,
+        weightKg: snap.profile.weightKg,
         vo2MaxEst: snap.profile.vo2MaxEst,
+        enduranceScore: snap.profile.enduranceScore,
+        hillScore: snap.profile.hillScore,
         dailySteps: snap.profile.dailySteps,
         activeCalories: snap.profile.activeCalories,
       );
@@ -2907,7 +2928,11 @@ class AppState extends ChangeNotifier {
               : _userProfile;
           _session = parsedSession;
           _userProfile = parsedProfile;
-          _garminSessionUpdatedAt = mergedGarmin.updatedAt;
+          _authError = null;
+          _syncError = null;
+          _pendingMfa = null;
+          _garminSessionUpdatedAt =
+              mergedGarmin.updatedAt ?? DateTime.now().toUtc();
           _garminSignedOutAt = null;
           await _authStore.save(parsedSession, profile: parsedProfile);
         } catch (_) {}
@@ -2926,7 +2951,9 @@ class AppState extends ChangeNotifier {
         try {
           final parsedStrava = StravaSession.fromJson(mergedStrava.sessionJson!);
           _stravaSession = parsedStrava;
-          _stravaSessionUpdatedAt = mergedStrava.updatedAt;
+          _stravaError = null;
+          _stravaSessionUpdatedAt =
+              mergedStrava.updatedAt ?? DateTime.now().toUtc();
           _stravaSignedOutAt = null;
           await _stravaStore.save(parsedStrava);
         } catch (_) {}
@@ -2965,6 +2992,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _backfillGeneration++;
+    _chatGptAuthGeneration++;
     _lanSyncService?.removeListener(_onLanSyncChanged);
     _lanSyncService?.dispose();
     super.dispose();

@@ -117,19 +117,18 @@ class DeviceSyncView extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Flexible(
-                          child: Text(
-                            'Local Wi-Fi Sync (Mac ↔ iPhone)',
-                            style: AppTypography.headlineMd,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        Text(
+                          'Local Wi-Fi Sync (Mac ↔ iPhone)',
+                          style: AppTypography.headlineMd,
                         ),
-                        const SizedBox(width: 8),
                         MacStatusBadge(
                           label: isListening
-                              ? 'Listening on Local Wi-Fi'
+                              ? (isPhone ? 'Listening' : 'Listening on Local Wi-Fi')
                               : 'Standby',
                           color: isListening
                               ? AppColors.runTertiary
@@ -231,18 +230,17 @@ class DeviceSyncView extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Flexible(
-                    child: Text(
-                      peer.deviceName,
-                      style: AppTypography.bodyMd.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+                  Text(
+                    peer.deviceName,
+                    style: AppTypography.bodyMd.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const SizedBox(width: 8),
                   MacStatusBadge(label: statusText, color: statusColor),
                 ],
               ),
@@ -766,6 +764,9 @@ class DeviceSyncView extends StatelessWidget {
   }
 
   Widget _buildSyncSummaryCard() {
+    final privacyCopy = Platform.isIOS
+        ? 'All Garmin API requests are sent directly from your iPhone to Garmin Connect. Your password is never saved; only your OAuth session token is stored locally inside the iOS app sandbox.'
+        : 'All Garmin API requests are sent directly from your Mac to Garmin Connect. Your password is never saved; only your OAuth session token is stored locally in macOS Application Support with user-only permissions.';
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -773,7 +774,7 @@ class DeviceSyncView extends StatelessWidget {
           Text('Data Privacy & Local Storage', style: AppTypography.headlineMd),
           const SizedBox(height: 8),
           Text(
-            'All Garmin API requests are sent directly from your Mac to Garmin Connect. Your password is never saved; only your OAuth session token is stored locally in macOS Application Support with user-only permissions.',
+            privacyCopy,
             style: AppTypography.bodyMd,
           ),
         ],

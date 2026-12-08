@@ -1,12 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:pulse_training_hub/models/activity.dart';
 import 'package:pulse_training_hub/models/sync_peer.dart';
 import 'package:pulse_training_hub/services/local_data_cache.dart';
 import 'package:pulse_training_hub/services/paired_peer_store.dart';
 import 'package:pulse_training_hub/services/lan_sync_service.dart';
 import 'package:pulse_training_hub/services/sync_consolidator.dart';
+import 'package:pulse_training_hub/services/sync_crypto.dart';
 
 Activity _testActivity(String id, String title) {
   return Activity(
@@ -209,6 +212,139 @@ void main() {
 
       await macService.unpairPeer(iosService.deviceId);
       expect(macService.pairedPeers, isEmpty);
+    });
+
+    test('initiator confirming before responder waits for responder consent', () async {
+      final iosPeerOnMac = macService.onlinePeers.firstWhere(
+        (p) => p.deviceId == iosService.deviceId,
+      );
+      await macService.requestPairing(iosPeerOnMac);
+
+      // Initiator confirms FIRST before responder clicks Confirm
+      final macConfirmFuture = macService.confirmPendingPairing();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Mac must NOT be paired yet because iOS has not consented
+      expect(macService.pairedPeers, isEmpty);
+
+      // Now responder confirms
+      final iosConfirmed = await iosService.confirmPendingPairing();
+      final macConfirmed = await macConfirmFuture;
+
+      expect(iosConfirmed, isTrue);
+      expect(macConfirmed, isTrue);
+      expect(macService.pairedPeers.length, equals(1));
+      expect(iosService.pairedPeers.length, equals(1));
+    });
+
+    test('initiator confirm fails cleanly if responder declines', () async {
+      final iosPeerOnMac = macService.onlinePeers.firstWhere(
+        (p) => p.deviceId == iosService.deviceId,
+      );
+      await macService.requestPairing(iosPeerOnMac);
+
+      final macConfirmFuture = macService.confirmPendingPairing();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await iosService.declinePendingPairing();
+
+      final macConfirmed = await macConfirmFuture;
+      expect(macConfirmed, isFalse);
+      expect(macService.pairedPeers, isEmpty);
+      expect(iosService.pairedPeers, isEmpty);
+    });
+
+    test('pair/confirm rejects empty or mismatched verification code', () async {
+      final iosPeerOnMac = macService.onlinePeers.firstWhere(
+        (p) => p.deviceId == iosService.deviceId,
+      );
+      await macService.requestPairing(iosPeerOnMac);
+      await iosService.confirmPendingPairing();
+
+      final uri = LanSyncService.buildPeerUri(
+        '127.0.0.1',
+        iosService.listeningPort,
+        '/pulse/pair/confirm',
+      );
+      final emptyCodeResp = await http.post(
+        uri,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'deviceId': macService.deviceId,
+          'verificationCode': '',
+          'accepted': true,
+        }),
+      );
+      expect(emptyCodeResp.statusCode, equals(HttpStatus.forbidden));
+
+      final wrongCodeResp = await http.post(
+        uri,
+        headers: const {'content-type': 'application/json'},
+        body: jsonEncode({
+          'deviceId': macService.deviceId,
+          'verificationCode': '000000',
+          'accepted': true,
+        }),
+      );
+      expect(wrongCodeResp.statusCode, equals(HttpStatus.forbidden));
+    });
+
+    test('replayed /pulse/sync envelope is rejected with 401', () async {
+      final iosPeerOnMac = macService.onlinePeers.firstWhere(
+        (p) => p.deviceId == iosService.deviceId,
+      );
+      await macService.requestPairing(iosPeerOnMac);
+      await iosService.confirmPendingPairing();
+      await macService.confirmPendingPairing();
+
+      final macStoreData =
+          await PairedPeerStore(customFilePath: '${tempDir.path}/mac_peers.json')
+              .load();
+      final secret = macStoreData!.peers.first.sharedSecretBase64;
+      final envelope = SyncCrypto.encryptPayload(
+        jsonEncode(macBundle.copyWith(deviceId: macService.deviceId).toJson()),
+        secret,
+      );
+
+      final uri = LanSyncService.buildPeerUri(
+        '127.0.0.1',
+        iosService.listeningPort,
+        '/pulse/sync',
+      );
+      final payload = jsonEncode({
+        'senderDeviceId': macService.deviceId,
+        'envelope': envelope,
+      });
+
+      final first = await http.post(
+        uri,
+        headers: const {'content-type': 'application/json'},
+        body: payload,
+      );
+      expect(first.statusCode, equals(HttpStatus.ok));
+
+      final replay = await http.post(
+        uri,
+        headers: const {'content-type': 'application/json'},
+        body: payload,
+      );
+      expect(replay.statusCode, equals(HttpStatus.unauthorized));
+    });
+
+    test('buildPeerUri handles IPv4, IPv6, and zone-scoped IPv6 safely', () {
+      expect(
+        LanSyncService.buildPeerUri('192.168.1.42', 54321, '/pulse/sync')
+            .toString(),
+        equals('http://192.168.1.42:54321/pulse/sync'),
+      );
+      expect(
+        LanSyncService.buildPeerUri('::1', 54321, '/pulse/sync').toString(),
+        equals('http://[::1]:54321/pulse/sync'),
+      );
+      expect(
+        LanSyncService.buildPeerUri('fe80::1%en0', 54321, '/pulse/sync')
+            .toString(),
+        equals('http://[fe80::1]:54321/pulse/sync'),
+      );
     });
   });
 }

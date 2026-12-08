@@ -261,15 +261,16 @@ class SyncCrypto {
     List<int> input,
   ) {
     final out = Uint8List(input.length);
+    final hmac = Hmac(sha256, encKey);
+    final blockInput = Uint8List(nonce.length + 4)
+      ..setRange(0, nonce.length, nonce);
+    final bd = ByteData.sublistView(blockInput, nonce.length);
     var offset = 0;
     var blockIndex = 0;
     while (offset < input.length) {
-      final blockInput = Uint8List(nonce.length + 4)
-        ..setRange(0, nonce.length, nonce);
-      final bd = ByteData.sublistView(blockInput, nonce.length);
       bd.setUint32(0, blockIndex++, Endian.big);
 
-      final keystream = Hmac(sha256, encKey).convert(blockInput).bytes;
+      final keystream = hmac.convert(blockInput).bytes;
       final chunkLen = min(keystream.length, input.length - offset);
       for (var i = 0; i < chunkLen; i++) {
         out[offset + i] = input[offset + i] ^ keystream[i];
