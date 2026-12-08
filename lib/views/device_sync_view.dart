@@ -6,6 +6,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../state/app_state.dart';
 import '../models/device_status.dart';
+import '../models/sync_peer.dart';
 import '../components/garmin_sign_in_dialog.dart';
 import '../components/gear_tracker_card.dart';
 import '../components/strava_connect_dialog.dart';
@@ -25,6 +26,11 @@ class DeviceSyncView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Local Wi-Fi Sync (Mac <-> iPhone) Card
+          _buildLocalWifiSyncCard(context),
+
+          const SizedBox(height: 16),
+
           // Garmin Connect Account Connection Card
           _buildGarminAccountCard(context),
 
@@ -78,6 +84,240 @@ class DeviceSyncView extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Widget _buildLocalWifiSyncCard(BuildContext context) {
+    final isPhone = Responsive.isPhone(context);
+    final paired = appState.pairedPeers;
+    final nearby = appState.nearbyUnpairedPeers;
+    final isListening = appState.isLanSyncRunning;
+
+    return MacCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppColors.accent.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  CupertinoIcons.wifi,
+                  size: 24,
+                  color: AppColors.accent,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'Local Wi-Fi Sync (Mac ↔ iPhone)',
+                            style: AppTypography.headlineMd,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        MacStatusBadge(
+                          label: isListening
+                              ? 'Listening on Local Wi-Fi'
+                              : 'Standby',
+                          color: isListening
+                              ? AppColors.runTertiary
+                              : AppColors.outline,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'This device: ${appState.localDeviceName}',
+                      style: AppTypography.bodySm,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (appState.lanSyncError != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              appState.lanSyncError!,
+              style: AppTypography.bodySm.copyWith(color: AppColors.error),
+            ),
+          ],
+          if (paired.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              'Paired Devices',
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final peer in paired) ...[
+              _buildPeerTile(context, peer: peer, isPaired: true, isPhone: isPhone),
+              if (peer != paired.last) const SizedBox(height: 8),
+            ],
+          ],
+          if (nearby.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              'Nearby Unpaired Pulse Devices',
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final peer in nearby) ...[
+              _buildPeerTile(context, peer: peer, isPaired: false, isPhone: isPhone),
+              if (peer != nearby.last) const SizedBox(height: 8),
+            ],
+          ],
+          if (paired.isEmpty && nearby.isEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceLow,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.borderSubtle),
+              ),
+              child: Text(
+                'Open Pulse on your Mac or iPhone on the same Wi-Fi network to pair and sync automatically.',
+                style: AppTypography.bodySm.copyWith(
+                  color: AppColors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPeerTile(
+    BuildContext context, {
+    required SyncPeer peer,
+    required bool isPaired,
+    required bool isPhone,
+  }) {
+    final isIosPeer = peer.platform.toLowerCase().contains('ios') ||
+        peer.platform.toLowerCase().contains('iphone');
+    final peerIcon = isIosPeer
+        ? CupertinoIcons.device_phone_portrait
+        : CupertinoIcons.device_laptop;
+    final statusText = peer.isOnline ? 'Online • Same Wi-Fi' : 'Offline';
+    final statusColor = peer.isOnline ? AppColors.runTertiary : AppColors.outline;
+    final lastSyncedText = peer.lastSyncedAt != null
+        ? 'Last synced ${_formatTimeAgo(peer.lastSyncedAt!)}'
+        : 'Not synced yet';
+
+    final info = Row(
+      children: [
+        Icon(peerIcon, size: 22, color: AppColors.onSurface),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      peer.deviceName,
+                      style: AppTypography.bodyMd.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  MacStatusBadge(label: statusText, color: statusColor),
+                ],
+              ),
+              if (isPaired) ...[
+                const SizedBox(height: 2),
+                Text(
+                  lastSyncedText,
+                  style: AppTypography.bodySm.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actions = <Widget>[
+      if (isPaired) ...[
+        MacPushButton(
+          label: appState.isLanSyncing ? 'Syncing...' : 'Sync Now',
+          icon: CupertinoIcons.arrow_2_circlepath,
+          isPrimary: true,
+          isLoading: appState.isLanSyncing,
+          onPressed: (!peer.isOnline || appState.isLanSyncing)
+              ? null
+              : () => appState.syncWithPeer(peer),
+        ),
+        MacPushButton(
+          label: 'Unpair',
+          isDestructive: true,
+          onPressed: () => appState.unpairPeer(peer.deviceId),
+        ),
+      ] else
+        MacPushButton(
+          label: 'Pair',
+          icon: CupertinoIcons.link,
+          isPrimary: true,
+          onPressed: () => appState.pairWithPeer(peer),
+        ),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: isPhone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                info,
+                const SizedBox(height: 10),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: info),
+                const SizedBox(width: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
+            ),
+    );
+  }
+
+  String _formatTimeAgo(DateTime timestamp) {
+    final diff = DateTime.now().toUtc().difference(timestamp.toUtc());
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
   }
 
   Widget _buildGarminAccountCard(BuildContext context) {

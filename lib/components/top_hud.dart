@@ -76,6 +76,56 @@ class _TopHudState extends State<TopHud> {
     }
   }
 
+  Widget _buildLanPeerPill(AppState appState) {
+    final peer = appState.connectedOnlinePeers.first;
+    final isSyncing = appState.isLanSyncing;
+    final label = isSyncing ? 'Syncing ${peer.deviceName}' : peer.deviceName;
+
+    return GestureDetector(
+      onTap: () {
+        appState.selectPlannedWorkout(null);
+        appState.setNavIndex(6);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: AppColors.runTertiary.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: AppColors.runTertiary.withOpacity(0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isSyncing)
+              const SizedBox(
+                width: 11,
+                height: 11,
+                child: CupertinoActivityIndicator(radius: 5.5),
+              )
+            else
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: AppColors.runTertiary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: AppTypography.bodySm.copyWith(
+                fontSize: 11.5,
+                color: AppColors.runTertiary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = widget.appState;
@@ -113,6 +163,11 @@ class _TopHudState extends State<TopHud> {
                       ? CupertinoIcons.exclamationmark_circle_fill
                       : CupertinoIcons.checkmark_circle_fill,
             ),
+
+          if (appState.connectedOnlinePeers.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            _buildLanPeerPill(appState),
+          ],
 
           if (appState.availableUpdate != null) ...[
             const SizedBox(width: 8),

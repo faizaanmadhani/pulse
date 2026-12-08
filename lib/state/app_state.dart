@@ -11,6 +11,7 @@ import '../models/training_block.dart';
 import '../models/training_plan.dart';
 import '../models/performance_metrics.dart';
 import '../models/device_status.dart';
+import '../models/sync_peer.dart';
 import '../services/chatgpt_auth_store.dart';
 import '../services/chatgpt_service.dart';
 import '../services/garmin_auth_store.dart';
@@ -18,9 +19,12 @@ import '../services/garmin_service.dart';
 import '../services/garmin_web_auth.dart';
 import '../services/garmin_workout_serializer.dart';
 import '../services/gear_tracker_service.dart';
+import '../services/lan_sync_service.dart';
 import '../services/local_data_cache.dart';
+import '../services/paired_peer_store.dart';
 import '../services/strava_auth_store.dart';
 import '../services/strava_service.dart';
+import '../services/sync_consolidator.dart';
 import '../services/training_plan_store.dart';
 import '../services/update_service.dart';
 import '../services/url_opener.dart';
@@ -54,6 +58,18 @@ class AppState extends ChangeNotifier {
   final ChatGptAuthStore _chatGptAuthStore;
   final TrainingPlanStore _trainingPlanStore;
   final UpdateService _updateService;
+  final PairedPeerStore _pairedPeerStore;
+  LanSyncService? _lanSyncService;
+  final bool _enableLanSync;
+  bool _isDisposed = false;
+
+  DateTime? _preferencesUpdatedAt;
+  DateTime? _garminSessionUpdatedAt;
+  DateTime? _garminSignedOutAt;
+  DateTime? _stravaSessionUpdatedAt;
+  DateTime? _stravaSignedOutAt;
+  final Map<String, DateTime> _planUpdatedAt = {};
+  final Map<String, DateTime> _deletedPlanTombstones = {};
 
   int _currentNavIndex = 0;
   String _searchQuery = '';
@@ -136,6 +152,9 @@ class AppState extends ChangeNotifier {
     ChatGptAuthStore? chatGptAuthStore,
     TrainingPlanStore? trainingPlanStore,
     UpdateService? updateService,
+    PairedPeerStore? pairedPeerStore,
+    LanSyncService? lanSyncService,
+    bool? enableLanSync,
     bool autoRestoreSession = true,
   })  : _garminService = garminService ?? GarminService(),
         _authStore = authStore ?? const GarminAuthStore(),
@@ -147,10 +166,25 @@ class AppState extends ChangeNotifier {
         _chatGptAuthStore = chatGptAuthStore ?? const ChatGptAuthStore(),
         _trainingPlanStore = trainingPlanStore ?? const TrainingPlanStore(),
         _updateService = updateService ?? UpdateService(),
+        _pairedPeerStore = pairedPeerStore ?? const PairedPeerStore(),
+        _enableLanSync = enableLanSync ?? autoRestoreSession,
         _autoCheckUpdates = autoRestoreSession {
     AppColors.isDark = _isDarkMode;
+    if (lanSyncService != null || _enableLanSync) {
+      final service = lanSyncService ??
+          LanSyncService(
+            peerStore: _pairedPeerStore,
+            appVersion: UpdateService.resolveCurrentVersion(),
+          );
+      service.buildLocalBundle = _buildLocalSyncBundle;
+      service.onMergeRemoteBundle = _handleRemoteSyncBundle;
+      service.addListener(_onLanSyncChanged);
+      _lanSyncService = service;
+    }
     if (autoRestoreSession) {
       restoreSession();
+    } else if (_enableLanSync) {
+      unawaited(_startLanSync());
     }
   }
 
@@ -198,6 +232,26 @@ class AppState extends ChangeNotifier {
 
   // Auto-update getters
   String get appVersion => UpdateService.resolveCurrentVersion();
+
+  // LAN Sync getters
+  String get localDeviceName {
+    final name = _lanSyncService?.deviceName.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    return Platform.isIOS ? 'iPhone' : 'Mac';
+  }
+
+  bool get isLanSyncRunning => _lanSyncService?.isRunning ?? false;
+  bool get isLanSyncing => _lanSyncService?.isSyncing ?? false;
+  DateTime? get lastLanSyncAt => _lanSyncService?.lastSyncAt;
+  String? get lanSyncError => _lanSyncService?.lastError;
+  List<SyncPeer> get discoveredPeers => _lanSyncService?.peers ?? const [];
+  List<SyncPeer> get pairedPeers => _lanSyncService?.pairedPeers ?? const [];
+  List<SyncPeer> get nearbyUnpairedPeers =>
+      List.unmodifiable(discoveredPeers.where((p) => p.isOnline && !p.isPaired));
+  List<SyncPeer> get connectedOnlinePeers =>
+      List.unmodifiable(pairedPeers.where((p) => p.isOnline));
+  PendingPairingRequest? get pendingPairingRequest =>
+      _lanSyncService?.pendingPairingRequest;
   AppUpdateInfo? get availableUpdate => _availableUpdate;
   bool get isCheckingForUpdates => _isCheckingForUpdates;
   bool get isInstallingUpdate => _isInstallingUpdate;
@@ -405,13 +459,17 @@ class AppState extends ChangeNotifier {
   void setUnitSystem(UnitSystem system) {
     if (_unitSystem == system) return;
     _unitSystem = system;
+    _preferencesUpdatedAt = DateTime.now().toUtc();
     _rebuildWeeklyScheduleFromActivities();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
   void toggleUnitSystem() {
     _unitSystem = _unitSystem == UnitSystem.metric ? UnitSystem.imperial : UnitSystem.metric;
+    _preferencesUpdatedAt = DateTime.now().toUtc();
     _rebuildWeeklyScheduleFromActivities();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -428,6 +486,8 @@ class AppState extends ChangeNotifier {
   void toggleDarkMode() {
     _isDarkMode = !_isDarkMode;
     AppColors.isDark = _isDarkMode;
+    _preferencesUpdatedAt = DateTime.now().toUtc();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -445,6 +505,9 @@ class AppState extends ChangeNotifier {
   /// Attempts to restore previously saved Garmin, Strava, ChatGPT sessions,
   /// active training plan, local disk cache, and race goals for instant startup.
   Future<void> restoreSession() async {
+    if (_enableLanSync) {
+      unawaited(_startLanSync());
+    }
     if (_autoCheckUpdates) {
       await UpdateService.migrateSandboxDataIfNeeded();
       unawaited(checkForUpdates(silent: true));
@@ -550,6 +613,8 @@ class AppState extends ChangeNotifier {
         domain: domain,
       );
       _session = session;
+      _garminSessionUpdatedAt = DateTime.now().toUtc();
+      _garminSignedOutAt = null;
       await _authStore.save(_session!);
       await syncFromGarmin();
       _isAuthenticating = false;
@@ -720,6 +785,7 @@ class AppState extends ChangeNotifier {
       _backfillGeneration++;
       _backfillComplete = freshBatch.length < 100;
       _persistLocalCache();
+      _lanSyncService?.scheduleDebouncedSync();
 
       // Kick off non-blocking background fetch of GPS route polylines for the heatmap
       _prefetchRecentPolylines(activeSession);
@@ -1139,6 +1205,7 @@ class AppState extends ChangeNotifier {
       _stravaActivities = all;
       _rematchStravaActivities();
       _persistLocalCache();
+      _lanSyncService?.scheduleDebouncedSync();
     } catch (e) {
       _stravaError = e.toString();
     } finally {
@@ -1190,11 +1257,14 @@ class AppState extends ChangeNotifier {
   Future<void> disconnectStrava() async {
     await _stravaStore.clear();
     _stravaSession = null;
+    _stravaSessionUpdatedAt = null;
+    _stravaSignedOutAt = DateTime.now().toUtc();
     _stravaError = null;
     _stravaActivities = [];
     _stravaEnrichments = {};
     _loadedStravaDetailIds.clear();
     await _persistLocalCache();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -1656,7 +1726,10 @@ class AppState extends ChangeNotifier {
     }
     _selectedPlannedWorkout = null;
     _planError = null;
+    _planUpdatedAt[matched.id] = DateTime.now().toUtc();
+    _deletedPlanTombstones.remove(matched.id);
     await _persistTrainingPlans();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -1682,7 +1755,10 @@ class AppState extends ChangeNotifier {
           _trainingPlans.isNotEmpty ? _trainingPlans.first.id : null;
     }
 
+    _deletedPlanTombstones[planId] = DateTime.now().toUtc();
+    _planUpdatedAt.remove(planId);
     await _persistTrainingPlans();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
 
     if (_session != null) {
@@ -1746,7 +1822,10 @@ class AppState extends ChangeNotifier {
       final matched = WorkoutComplianceMatcher.matchPlan(adapted, activities);
       _replaceOrSetActivePlan(matched);
       _syncSelectedPlannedWorkout();
+      _planUpdatedAt[matched.id] = DateTime.now().toUtc();
+      _deletedPlanTombstones.remove(matched.id);
       await _persistTrainingPlans();
+      _lanSyncService?.scheduleDebouncedSync();
       return true;
     } catch (e) {
       _planError = e.toString();
@@ -1862,7 +1941,13 @@ class AppState extends ChangeNotifier {
     if (!changed) return;
     _trainingPlans = updatedPlans;
     _syncSelectedPlannedWorkout();
+    for (final p in _trainingPlans) {
+      if (p.allWorkouts.any((w) => w.id == workoutId)) {
+        _planUpdatedAt[p.id] = DateTime.now().toUtc();
+      }
+    }
     await _persistTrainingPlans();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -1986,7 +2071,9 @@ class AppState extends ChangeNotifier {
     if (!changed) return;
     _trainingPlans = updatedPlans;
     _syncSelectedPlannedWorkout();
+    _planUpdatedAt[found.plan.id] = DateTime.now().toUtc();
     await _persistTrainingPlans();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -2375,6 +2462,8 @@ class AppState extends ChangeNotifier {
     await _authStore.clear();
     await _dataCache.clear();
     _session = null;
+    _garminSessionUpdatedAt = null;
+    _garminSignedOutAt = DateTime.now().toUtc();
     _userProfile = null;
     _pendingMfa = null;
     _authError = null;
@@ -2392,6 +2481,7 @@ class AppState extends ChangeNotifier {
     profile = const AthletePhysiologicalProfile();
     _selectedActivityId = null;
     _loadedSplitIds.clear();
+    _lanSyncService?.scheduleDebouncedSync();
     notifyListeners();
   }
 
@@ -2593,5 +2683,290 @@ class AppState extends ChangeNotifier {
       _isInstallingUpdate = false;
       notifyListeners();
     }
+  }
+
+  // ── Local Wi-Fi (LAN) Peer-to-Peer Sync ─────────────────────────────────
+
+  void _onLanSyncChanged() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _startLanSync() async {
+    final service = _lanSyncService;
+    if (service == null || _isDisposed) return;
+    try {
+      await service.start();
+    } catch (_) {
+      // Non-fatal in environments without LAN permissions or sockets.
+    }
+  }
+
+  Future<void> pairWithPeer(SyncPeer peer) async {
+    final service = _lanSyncService;
+    if (service == null) return;
+    if (!service.isRunning) {
+      await service.start();
+    }
+    await service.requestPairing(peer);
+  }
+
+  Future<void> confirmPendingPairing() async {
+    final service = _lanSyncService;
+    if (service == null) return;
+    final paired = await service.confirmPendingPairing();
+    if (paired) {
+      unawaited(syncWithAllOnlinePeers());
+    }
+  }
+
+  Future<void> declinePendingPairing() async {
+    await _lanSyncService?.declinePendingPairing();
+  }
+
+  Future<void> syncWithPeer(SyncPeer peer) async {
+    final service = _lanSyncService;
+    if (service == null) return;
+    if (!service.isRunning) {
+      await service.start();
+    }
+    try {
+      await service.syncWithPeer(peer);
+    } catch (_) {
+      // Error is captured by LanSyncService.lastError and surfaced via listeners.
+    }
+  }
+
+  Future<void> syncWithAllOnlinePeers() async {
+    final service = _lanSyncService;
+    if (service == null || !service.isRunning) return;
+    await service.syncWithAllOnlinePeers();
+  }
+
+  Future<void> unpairPeer(String deviceId) async {
+    await _lanSyncService?.unpairPeer(deviceId);
+  }
+
+  Future<void> onAppResumed() async {
+    final service = _lanSyncService;
+    if (service == null || _isDisposed) return;
+    if (!service.isRunning) {
+      await _startLanSync();
+    }
+    await syncWithAllOnlinePeers();
+  }
+
+  Future<SyncBundle> _buildLocalSyncBundle() async {
+    GarminSession? garminSession = _session;
+    GarminUserProfile? garminProfile = _userProfile;
+    if (garminSession == null && _garminSignedOutAt == null) {
+      final stored = await _authStore.load();
+      if (stored != null) {
+        garminSession = stored.session;
+        garminProfile = stored.profile;
+      }
+    }
+
+    StravaSession? stravaSession = _stravaSession;
+    if (stravaSession == null && _stravaSignedOutAt == null) {
+      stravaSession = await _stravaStore.load();
+    }
+
+    final service = _lanSyncService;
+    final planUpdatedAt = <String, DateTime>{
+      for (final plan in _trainingPlans)
+        plan.id: _planUpdatedAt[plan.id] ?? plan.updatedAt,
+    };
+
+    return SyncBundle(
+      deviceId: service?.deviceId ?? '',
+      deviceName: localDeviceName,
+      platform: service?.platform ?? (Platform.isIOS ? 'iOS' : 'macOS'),
+      generatedAt: DateTime.now().toUtc(),
+      telemetrySnapshot: CachedTelemetrySnapshot(
+        activities: activities,
+        connectedDevices: connectedDevices,
+        profile: profile,
+        stravaActivities: _stravaActivities,
+        stravaEnrichments: _stravaEnrichments,
+        lastSyncedAt: _lastSyncedAt,
+      ),
+      trainingPlans: List<TrainingPlan>.from(_trainingPlans),
+      planUpdatedAt: planUpdatedAt,
+      deletedPlanTombstones: Map<String, DateTime>.from(_deletedPlanTombstones),
+      garminSession: SyncSessionEnvelope(
+        sessionJson: garminSession != null
+            ? {
+                'session': garminSession.toJson(),
+                if (garminProfile != null) 'profile': garminProfile.toJson(),
+              }
+            : null,
+        updatedAt: _garminSessionUpdatedAt,
+        signedOutAt: _garminSignedOutAt,
+      ),
+      stravaSession: SyncSessionEnvelope(
+        sessionJson: stravaSession?.toJson(),
+        updatedAt: _stravaSessionUpdatedAt,
+        signedOutAt: _stravaSignedOutAt,
+      ),
+      preferences: SyncPreferences(
+        isDarkMode: _isDarkMode,
+        useMetricUnits: _unitSystem == UnitSystem.metric,
+        updatedAt: _preferencesUpdatedAt,
+      ),
+    );
+  }
+
+  Future<ConsolidationResult> _handleRemoteSyncBundle(
+    SyncBundle remoteBundle,
+  ) async {
+    final localBundle = await _buildLocalSyncBundle();
+    final result = SyncConsolidator.consolidate(
+      local: localBundle,
+      remote: remoteBundle,
+    );
+    if (result.localChanged) {
+      await _applyMergedSyncBundle(result.mergedBundle, result);
+    }
+    return result;
+  }
+
+  Future<void> _applyMergedSyncBundle(
+    SyncBundle merged,
+    ConsolidationResult result,
+  ) async {
+    final snap = merged.telemetrySnapshot;
+    activities = List<Activity>.from(snap.activities);
+    connectedDevices = List<ConnectedDevice>.from(snap.connectedDevices);
+    _stravaActivities = List<StravaActivityEnrichment>.from(
+      snap.stravaActivities,
+    );
+    _stravaEnrichments = Map<String, StravaActivityEnrichment>.from(
+      snap.stravaEnrichments,
+    );
+    _lastSyncedAt = snap.lastSyncedAt;
+
+    if (activities.isNotEmpty) {
+      final loadStats = TrainingLoadCalculator.computeFromActivities(activities);
+      pmcSeries = loadStats.pmcSeries;
+      profile = AthletePhysiologicalProfile(
+        acwrRatio: loadStats.acwr ?? snap.profile.acwrRatio,
+        acwrStatus: loadStats.acwrStatus ?? snap.profile.acwrStatus,
+        ctlFitness: loadStats.ctl ?? snap.profile.ctlFitness,
+        atlFatigue: loadStats.atl ?? snap.profile.atlFatigue,
+        tsbForm: loadStats.tsb ?? snap.profile.tsbForm,
+        restingHr: snap.profile.restingHr,
+        hrvMs: snap.profile.hrvMs,
+        vo2MaxEst: snap.profile.vo2MaxEst,
+        dailySteps: snap.profile.dailySteps,
+        activeCalories: snap.profile.activeCalories,
+      );
+    } else {
+      pmcSeries = [];
+      profile = snap.profile;
+    }
+    _rebuildWeeklyScheduleFromActivities();
+
+    try {
+      await _dataCache.save(snap);
+    } catch (_) {}
+
+    _trainingPlans = List<TrainingPlan>.from(merged.trainingPlans);
+    _planUpdatedAt
+      ..clear()
+      ..addAll(merged.planUpdatedAt);
+    _deletedPlanTombstones
+      ..clear()
+      ..addAll(merged.deletedPlanTombstones);
+    if (_selectedPlanId == null ||
+        !_trainingPlans.any((p) => p.id == _selectedPlanId)) {
+      _selectedPlanId =
+          _trainingPlans.isNotEmpty ? _trainingPlans.first.id : null;
+    }
+    _syncSelectedPlannedWorkout();
+    await _reconcilePlanCompliance(persistIfChanged: false);
+    try {
+      await _persistTrainingPlans();
+    } catch (_) {}
+
+    final mergedGarmin = merged.garminSession;
+    if (mergedGarmin != null) {
+      if (mergedGarmin.hasSession) {
+        final raw = mergedGarmin.sessionJson!;
+        final sessionMap = raw['session'] is Map
+            ? Map<String, dynamic>.from(raw['session'] as Map)
+            : raw;
+        try {
+          final parsedSession = GarminSession.fromJson(sessionMap);
+          final profileMap = raw['profile'] is Map
+              ? Map<String, dynamic>.from(raw['profile'] as Map)
+              : null;
+          final parsedProfile = profileMap != null
+              ? GarminUserProfile.fromJson(profileMap)
+              : _userProfile;
+          _session = parsedSession;
+          _userProfile = parsedProfile;
+          _garminSessionUpdatedAt = mergedGarmin.updatedAt;
+          _garminSignedOutAt = null;
+          await _authStore.save(parsedSession, profile: parsedProfile);
+        } catch (_) {}
+      } else if (mergedGarmin.signedOutAt != null && _session != null) {
+        _session = null;
+        _userProfile = null;
+        _garminSessionUpdatedAt = null;
+        _garminSignedOutAt = mergedGarmin.signedOutAt;
+        await _authStore.clear();
+      }
+    }
+
+    final mergedStrava = merged.stravaSession;
+    if (mergedStrava != null) {
+      if (mergedStrava.hasSession) {
+        try {
+          final parsedStrava = StravaSession.fromJson(mergedStrava.sessionJson!);
+          _stravaSession = parsedStrava;
+          _stravaSessionUpdatedAt = mergedStrava.updatedAt;
+          _stravaSignedOutAt = null;
+          await _stravaStore.save(parsedStrava);
+        } catch (_) {}
+      } else if (mergedStrava.signedOutAt != null && _stravaSession != null) {
+        _stravaSession = null;
+        _stravaSessionUpdatedAt = null;
+        _stravaSignedOutAt = mergedStrava.signedOutAt;
+        await _stravaStore.clear();
+      }
+    }
+
+    final mergedPrefs = merged.preferences;
+    if (mergedPrefs != null) {
+      if (mergedPrefs.isDarkMode != null &&
+          mergedPrefs.isDarkMode != _isDarkMode) {
+        _isDarkMode = mergedPrefs.isDarkMode!;
+        AppColors.isDark = _isDarkMode;
+      }
+      if (mergedPrefs.useMetricUnits != null) {
+        final targetUnit = mergedPrefs.useMetricUnits!
+            ? UnitSystem.metric
+            : UnitSystem.imperial;
+        if (targetUnit != _unitSystem) {
+          _unitSystem = targetUnit;
+          _rebuildWeeklyScheduleFromActivities();
+        }
+      }
+      _preferencesUpdatedAt = mergedPrefs.updatedAt;
+    }
+
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    _lanSyncService?.removeListener(_onLanSyncChanged);
+    _lanSyncService?.dispose();
+    super.dispose();
   }
 }

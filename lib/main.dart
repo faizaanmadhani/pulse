@@ -1,9 +1,14 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'theme/app_colors.dart';
+import 'theme/app_typography.dart';
 import 'state/app_state.dart';
 import 'components/top_hud.dart';
 import 'components/navigation_sidebar.dart';
 import 'components/mobile_shell.dart';
+import 'components/peer_pairing_dialog.dart';
 import 'utils/responsive.dart';
 import 'views/dashboard_view.dart';
 import 'views/calendar_view.dart';
@@ -28,13 +33,128 @@ class PulseTrainingApp extends StatefulWidget {
   State<PulseTrainingApp> createState() => _PulseTrainingAppState();
 }
 
-class _PulseTrainingAppState extends State<PulseTrainingApp> {
+class _PulseTrainingAppState extends State<PulseTrainingApp>
+    with WidgetsBindingObserver {
   late final AppState _appState;
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  String? _shownPairingRequestKey;
+  bool _isPairingDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     _appState = widget.appState ?? AppState();
+    WidgetsBinding.instance.addObserver(this);
+    _appState.addListener(_handleAppStateChanged);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _appState.removeListener(_handleAppStateChanged);
+    if (widget.appState == null) {
+      _appState.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_appState.onAppResumed());
+    }
+  }
+
+  void _handleAppStateChanged() {
+    final req = _appState.pendingPairingRequest;
+    if (req == null) {
+      _shownPairingRequestKey = null;
+      return;
+    }
+    final reqKey = '${req.peerId}:${req.verificationCode}';
+    if (_isPairingDialogOpen || _shownPairingRequestKey == reqKey) {
+      return;
+    }
+    _shownPairingRequestKey = reqKey;
+    _isPairingDialogOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _isPairingDialogOpen = false;
+        return;
+      }
+      final ctx = _navigatorKey.currentContext;
+      if (ctx == null) {
+        _isPairingDialogOpen = false;
+        return;
+      }
+      try {
+        await showPeerPairingDialog(
+          ctx,
+          request: req,
+          onConfirm: () async {
+            await _appState.confirmPendingPairing();
+            return true;
+          },
+          onDecline: () => _appState.declinePendingPairing(),
+        );
+      } finally {
+        _isPairingDialogOpen = false;
+      }
+    });
+  }
+
+  Widget? _buildMobilePeerStatusWidget() {
+    final onlinePeers = _appState.connectedOnlinePeers;
+    if (onlinePeers.isEmpty) return null;
+    final peer = onlinePeers.first;
+    final isSyncing = _appState.isLanSyncing;
+    final shortLabel = isSyncing
+        ? 'Syncing'
+        : (peer.platform.toLowerCase().contains('mac') ? 'Mac' : 'iPhone');
+
+    return GestureDetector(
+      onTap: () {
+        _appState.selectPlannedWorkout(null);
+        _appState.setNavIndex(6);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: AppColors.runTertiary.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: AppColors.runTertiary.withOpacity(0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isSyncing)
+              const SizedBox(
+                width: 10,
+                height: 10,
+                child: CupertinoActivityIndicator(radius: 5),
+              )
+            else
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: AppColors.runTertiary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            const SizedBox(width: 5),
+            Text(
+              shortLabel,
+              style: AppTypography.bodySm.copyWith(
+                fontSize: 11.5,
+                color: AppColors.runTertiary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -46,6 +166,7 @@ class _PulseTrainingAppState extends State<PulseTrainingApp> {
         final baseTheme = isDark ? ThemeData.dark() : ThemeData.light();
 
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'Pulse Training',
           debugShowCheckedModeBanner: false,
           theme: baseTheme.copyWith(
@@ -70,6 +191,7 @@ class _PulseTrainingAppState extends State<PulseTrainingApp> {
               if (constraints.maxWidth < Responsive.compactBreakpoint) {
                 return MobileShell(
                   appState: _appState,
+                  peerStatusWidget: _buildMobilePeerStatusWidget(),
                   child: _buildActiveView(_appState.currentNavIndex),
                 );
               }
