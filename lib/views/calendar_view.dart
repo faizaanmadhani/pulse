@@ -10,6 +10,7 @@ import '../models/training_plan.dart';
 import '../utils/unit_formatter.dart';
 import '../components/garmin_sign_in_dialog.dart';
 import '../components/macos_ui.dart';
+import '../utils/responsive.dart';
 
 class CalendarView extends StatefulWidget {
   final AppState appState;
@@ -482,25 +483,37 @@ class _CalendarViewState extends State<CalendarView> {
       for (final a in widget.appState.activities) a.id: a,
     };
 
+    final isCompact = Responsive.isCompact(context);
+    final isPhone = Responsive.isPhone(context);
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: isCompact ? Responsive.pagePadding(context) : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Section 1: Training Calendar (Day / Week / Month)
           MacCard(
+            padding: isPhone ? const EdgeInsets.all(12) : const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _buildCalendarToolbar(byDay, plannedByDay),
                 const SizedBox(height: 14),
                 if (_granularity == 'Month')
-                  _buildMonthGrid(
-                    byDay,
-                    goalsByDay,
-                    plannedByDay,
-                    matchedActivityIds,
-                  )
+                  (isPhone
+                      ? _buildMobileMonthView(
+                          byDay,
+                          goalsByDay,
+                          plannedByDay,
+                          matchedActivityIds,
+                          activitiesById,
+                        )
+                      : _buildMonthGrid(
+                          byDay,
+                          goalsByDay,
+                          plannedByDay,
+                          matchedActivityIds,
+                        ))
                 else if (_granularity == 'Week')
                   _buildWeekGrid(
                     byDay,
@@ -674,6 +687,302 @@ class _CalendarViewState extends State<CalendarView> {
         ),
       ),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // MOBILE MONTH VIEW (Compact grid with sport dots + selected-day agenda)
+  // ---------------------------------------------------------------------------
+  Widget _buildMobileMonthView(
+    Map<DateTime, List<Activity>> byDay,
+    Map<DateTime, List<RaceTarget>> goalsByDay,
+    Map<String, List<PlannedWorkout>> plannedByDay,
+    Set<String> matchedActivityIds,
+    Map<String, Activity> activitiesById,
+  ) {
+    final now = _dateOnly(DateTime.now());
+    final firstOfMonth = DateTime(_focusedDate.year, _focusedDate.month, 1);
+    final leadingDays = firstOfMonth.weekday - 1;
+    final daysInMonth =
+        DateUtils.getDaysInMonth(_focusedDate.year, _focusedDate.month);
+    final totalCells = ((leadingDays + daysInMonth + 6) ~/ 7) * 7;
+    final numRows = totalCells ~/ 7;
+    final gridStart = _addDays(firstOfMonth, -leadingDays);
+    const weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+    final selectedActs = byDay[_focusedDate] ?? const <Activity>[];
+    final selectedUnmatched =
+        selectedActs.where((a) => !matchedActivityIds.contains(a.id)).toList();
+    final selectedGoals = goalsByDay[_focusedDate] ?? const <RaceTarget>[];
+    final selectedPlanned =
+        plannedByDay[_dateKey(_focusedDate)] ?? const <PlannedWorkout>[];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: weekdays.map((day) {
+              return Expanded(
+                child: Text(
+                  day,
+                  style: AppTypography.labelCaps,
+                  textAlign: TextAlign.center,
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.borderDivider),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: List.generate(numRows, (rowIdx) {
+              return Row(
+                children: List.generate(7, (colIdx) {
+                  final cellDate = _addDays(gridStart, rowIdx * 7 + colIdx);
+                  final dateKey = _dateKey(cellDate);
+                  final inMonth = cellDate.month == _focusedDate.month;
+                  final isToday = _isSameDay(cellDate, now);
+                  final isSelected = _isSameDay(cellDate, _focusedDate);
+                  final acts = byDay[cellDate] ?? const <Activity>[];
+                  final goals = goalsByDay[cellDate] ?? const <RaceTarget>[];
+                  final planned =
+                      plannedByDay[dateKey] ?? const <PlannedWorkout>[];
+
+                  final dots = <Color>[
+                    for (final g in goals) g.badgeColor,
+                    for (final w in planned)
+                      if (w.archetype != WorkoutArchetype.rest)
+                        _disciplineColor(w.discipline),
+                    for (final a in acts)
+                      if (!matchedActivityIds.contains(a.id))
+                        _disciplineColor(a.discipline),
+                  ];
+
+                  return Expanded(
+                    child: InkWell(
+                      onTap: () => setState(() => _focusedDate = cellDate),
+                      child: Container(
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: isSelected
+                              ? AppColors.accent
+                                  .withOpacity(AppColors.isDark ? 0.22 : 0.12)
+                              : (inMonth
+                                  ? AppColors.surfaceContainer
+                                  : AppColors.surfaceLow.withOpacity(0.45)),
+                          border: Border(
+                            right: colIdx < 6
+                                ? BorderSide(color: AppColors.borderDivider)
+                                : BorderSide.none,
+                            bottom: rowIdx < numRows - 1
+                                ? BorderSide(color: AppColors.borderDivider)
+                                : BorderSide.none,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 24,
+                              alignment: Alignment.center,
+                              decoration: isToday
+                                  ? BoxDecoration(
+                                      color: AppColors.accent,
+                                      shape: BoxShape.circle,
+                                    )
+                                  : (isSelected
+                                      ? BoxDecoration(
+                                          border: Border.all(
+                                            color: AppColors.accent,
+                                            width: 1.5,
+                                          ),
+                                          shape: BoxShape.circle,
+                                        )
+                                      : null),
+                              child: Text(
+                                '${cellDate.day}',
+                                style: AppTypography.telemetrySm.copyWith(
+                                  fontSize: 12,
+                                  fontWeight: isToday || isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: isToday
+                                      ? Colors.white
+                                      : (inMonth
+                                          ? AppColors.onSurface
+                                          : AppColors.outline),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            SizedBox(
+                              height: 6,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: dots.take(4).map((c) {
+                                  return Container(
+                                    width: 5,
+                                    height: 5,
+                                    margin: const EdgeInsets.symmetric(
+                                      horizontal: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: c,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              );
+            }),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                DateFormat('EEEE, MMM d').format(_focusedDate),
+                style: AppTypography.headlineMd,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Text(
+              '${selectedPlanned.length + selectedUnmatched.length} items',
+              style: AppTypography.bodySm,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (selectedGoals.isNotEmpty)
+          ...selectedGoals.map((g) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: g.badgeColor.withOpacity(AppColors.isDark ? 0.18 : 0.10),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: g.badgeColor.withOpacity(0.4)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(CupertinoIcons.flag_fill, size: 14, color: g.badgeColor),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${g.tierLabel}: ${g.name}',
+                        style: AppTypography.headlineSm,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              )),
+        if (selectedPlanned.isEmpty &&
+            selectedUnmatched.isEmpty &&
+            selectedGoals.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: AppColors.surfaceLowest,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppColors.borderDivider),
+            ),
+            child: Text(
+              'No workouts or activities on this day.',
+              style: AppTypography.bodyMd,
+            ),
+          )
+        else ...[
+          ...selectedPlanned.map((w) => _buildMobileAgendaPlannedItem(
+                w,
+                matchedAct: w.matchedActivityId != null
+                    ? activitiesById[w.matchedActivityId!]
+                    : null,
+                brickRunAct: w.brickRunLeg?.matchedActivityId != null
+                    ? activitiesById[w.brickRunLeg!.matchedActivityId!]
+                    : null,
+              )),
+          ...selectedUnmatched.map(_buildDayActivityCard),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildMobileAgendaPlannedItem(
+    PlannedWorkout w, {
+    Activity? matchedAct,
+    Activity? brickRunAct,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildDayPlannedWorkoutCard(
+          w,
+          matchedAct: matchedAct,
+          brickRunAct: brickRunAct,
+        ),
+        if (w.archetype != WorkoutArchetype.rest)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: InkWell(
+                onTap: () => _showRescheduleSheet(w),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.calendar_badge_plus,
+                        size: 13,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Reschedule',
+                        style: AppTypography.bodySm.copyWith(
+                          color: AppColors.accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _showRescheduleSheet(PlannedWorkout w) async {
+    final initial = w.scheduledDate ?? _focusedDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(initial.year - 1),
+      lastDate: DateTime(initial.year + 2),
+    );
+    if (picked != null && mounted) {
+      await widget.appState.reschedulePlannedWorkout(w.id, picked);
+      setState(() => _focusedDate = _dateOnly(picked));
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1224,31 +1533,31 @@ class _CalendarViewState extends State<CalendarView> {
           ),
         ),
 
-        // 7-column microcycle grid
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: List.generate(7, (i) {
-            final dayDate = _addDays(monday, i);
-            final dateKey = _dateKey(dayDate);
-            final isToday = _isSameDay(dayDate, now);
-            final acts = byDay[dayDate] ?? const <Activity>[];
-            final unmatchedActs =
-                acts.where((a) => !matchedActivityIds.contains(a.id)).toList();
-            final goals = goalsByDay[dayDate] ?? const <RaceTarget>[];
-            final planned =
-                plannedByDay[dateKey] ?? const <PlannedWorkout>[];
-            final dayDist = acts.fold<double>(
-              0,
-              (s, a) => s + (a.distanceKm.isFinite && a.distanceKm > 0 ? a.distanceKm : 0),
-            );
-            final daySec = acts.fold<double>(
-              0,
-              (s, a) =>
-                  s + (a.durationSeconds.isFinite && a.durationSeconds > 0 ? a.durationSeconds : 0),
-            );
+        // 7-column microcycle grid (horizontally scrollable on phone)
+        Builder(
+          builder: (context) {
+            final isPhone = Responsive.isPhone(context);
+            final dayColumns = List.generate(7, (i) {
+              final dayDate = _addDays(monday, i);
+              final dateKey = _dateKey(dayDate);
+              final isToday = _isSameDay(dayDate, now);
+              final acts = byDay[dayDate] ?? const <Activity>[];
+              final unmatchedActs =
+                  acts.where((a) => !matchedActivityIds.contains(a.id)).toList();
+              final goals = goalsByDay[dayDate] ?? const <RaceTarget>[];
+              final planned =
+                  plannedByDay[dateKey] ?? const <PlannedWorkout>[];
+              final dayDist = acts.fold<double>(
+                0,
+                (s, a) => s + (a.distanceKm.isFinite && a.distanceKm > 0 ? a.distanceKm : 0),
+              );
+              final daySec = acts.fold<double>(
+                0,
+                (s, a) =>
+                    s + (a.durationSeconds.isFinite && a.durationSeconds > 0 ? a.durationSeconds : 0),
+              );
 
-            return Expanded(
-              child: DragTarget<PlannedWorkout>(
+              final columnWidget = DragTarget<PlannedWorkout>(
                 onWillAcceptWithDetails: (details) =>
                     details.data.date != PlannedWorkout.formatLocalDate(dayDate),
                 onAcceptWithDetails: (details) =>
@@ -1380,9 +1689,27 @@ class _CalendarViewState extends State<CalendarView> {
                 ),
               );
                 },
-              ),
+              );
+              return isPhone
+                  ? SizedBox(width: 172, child: columnWidget)
+                  : Expanded(child: columnWidget);
+            });
+
+            if (isPhone) {
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: dayColumns,
+                ),
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: dayColumns,
             );
-          }),
+          },
         ),
       ],
     );
@@ -1711,45 +2038,68 @@ class _CalendarViewState extends State<CalendarView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Day summary metrics strip
-        Row(
-          children: [
-            Expanded(
-              child: _dayStatTile(
-                'Distance',
-                UnitFormatter.formatDistance(totalDist, widget.appState.unitSystem),
-                CupertinoIcons.map,
-                AppColors.runTertiary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _dayStatTile(
-                'Duration',
-                _formatDuration(totalSec),
-                CupertinoIcons.time,
-                AppColors.swimPrimary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _dayStatTile(
-                'Elevation',
-                UnitFormatter.formatElevation(totalElev, widget.appState.unitSystem),
-                CupertinoIcons.arrow_up_right,
-                AppColors.bikeSecondary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _dayStatTile(
-                'Calories',
-                totalCals > 0 ? '${NumberFormat('#,###').format(totalCals)} kcal' : '0 kcal',
-                CupertinoIcons.flame,
-                AppColors.strengthViolet,
-              ),
-            ),
-          ],
+        // Day summary metrics strip (2x2 on phone, 4-col on desktop)
+        Builder(
+          builder: (context) {
+            final distTile = _dayStatTile(
+              'Distance',
+              UnitFormatter.formatDistance(totalDist, widget.appState.unitSystem),
+              CupertinoIcons.map,
+              AppColors.runTertiary,
+            );
+            final durTile = _dayStatTile(
+              'Duration',
+              _formatDuration(totalSec),
+              CupertinoIcons.time,
+              AppColors.swimPrimary,
+            );
+            final elevTile = _dayStatTile(
+              'Elevation',
+              UnitFormatter.formatElevation(totalElev, widget.appState.unitSystem),
+              CupertinoIcons.arrow_up_right,
+              AppColors.bikeSecondary,
+            );
+            final calTile = _dayStatTile(
+              'Calories',
+              totalCals > 0 ? '${NumberFormat('#,###').format(totalCals)} kcal' : '0 kcal',
+              CupertinoIcons.flame,
+              AppColors.strengthViolet,
+            );
+
+            if (Responsive.isPhone(context)) {
+              return Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: distTile),
+                      const SizedBox(width: 8),
+                      Expanded(child: durTile),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: elevTile),
+                      const SizedBox(width: 8),
+                      Expanded(child: calTile),
+                    ],
+                  ),
+                ],
+              );
+            }
+
+            return Row(
+              children: [
+                Expanded(child: distTile),
+                const SizedBox(width: 10),
+                Expanded(child: durTile),
+                const SizedBox(width: 10),
+                Expanded(child: elevTile),
+                const SizedBox(width: 10),
+                Expanded(child: calTile),
+              ],
+            );
+          },
         ),
 
         if (goals.isNotEmpty) ...[

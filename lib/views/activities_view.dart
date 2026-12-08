@@ -9,6 +9,7 @@ import '../state/app_state.dart';
 import '../models/activity.dart';
 import '../components/garmin_sign_in_dialog.dart';
 import '../components/macos_ui.dart';
+import '../utils/responsive.dart';
 import 'activity_detail_view.dart';
 
 class ActivitiesView extends StatefulWidget {
@@ -106,8 +107,11 @@ class _ActivitiesViewState extends State<ActivitiesView> {
       }
     }
 
+    final isCompact = Responsive.isCompact(context);
+    final isPhone = Responsive.isPhone(context);
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: isCompact ? Responsive.pagePadding(context) : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -118,39 +122,79 @@ class _ActivitiesViewState extends State<ActivitiesView> {
             spacing: 12,
             runSpacing: 10,
             children: [
-              MacSegmentedControl<String>(
-                items: const ['ALL', 'RUN', 'BIKE', 'SWIM', 'STRENGTH', 'INDOOR'],
-                selected: _activeDisciplineFilter,
-                labelBuilder: (val) => switch (val) {
-                  'ALL' => 'All',
-                  'RUN' => 'Run',
-                  'BIKE' => 'Bike',
-                  'SWIM' => 'Swim',
-                  'STRENGTH' => 'Strength',
-                  'INDOOR' => 'Indoor',
-                  _ => val,
-                },
-                dotColorBuilder: (val) => switch (val) {
-                  'RUN' => AppColors.runTertiary,
-                  'BIKE' => AppColors.bikeSecondary,
-                  'SWIM' => AppColors.swimPrimary,
-                  'STRENGTH' => AppColors.strengthViolet,
-                  'INDOOR' => AppColors.bikeSecondary,
-                  _ => null,
-                },
-                onChanged: (val) => setState(() {
-                  _activeDisciplineFilter = val;
-                  _visibleCount = _pageSize;
-                }),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: MacSegmentedControl<String>(
+                  items: const ['ALL', 'RUN', 'BIKE', 'SWIM', 'STRENGTH', 'INDOOR'],
+                  selected: _activeDisciplineFilter,
+                  labelBuilder: (val) => switch (val) {
+                    'ALL' => 'All',
+                    'RUN' => 'Run',
+                    'BIKE' => 'Bike',
+                    'SWIM' => 'Swim',
+                    'STRENGTH' => 'Strength',
+                    'INDOOR' => 'Indoor',
+                    _ => val,
+                  },
+                  dotColorBuilder: (val) => switch (val) {
+                    'RUN' => AppColors.runTertiary,
+                    'BIKE' => AppColors.bikeSecondary,
+                    'SWIM' => AppColors.swimPrimary,
+                    'STRENGTH' => AppColors.strengthViolet,
+                    'INDOOR' => AppColors.bikeSecondary,
+                    _ => null,
+                  },
+                  onChanged: (val) => setState(() {
+                    _activeDisciplineFilter = val;
+                    _visibleCount = _pageSize;
+                  }),
+                ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
                 children: [
+                  if (isPhone)
+                    InkWell(
+                      onTap: () => widget.appState.setNavIndex(5),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.strengthViolet.withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppColors.strengthViolet.withOpacity(0.28),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              CupertinoIcons.flame_fill,
+                              size: 12,
+                              color: AppColors.strengthViolet,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Strength',
+                              style: AppTypography.bodySm.copyWith(
+                                color: AppColors.strengthViolet,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   Text(
                     'Showing ${displayed.length} of ${filtered.length}',
                     style: AppTypography.bodySm,
                   ),
-                  const SizedBox(width: 12),
                   MacSegmentedControl<String>(
                     items: const ['Feed', 'Table'],
                     selected: _viewMode,
@@ -178,6 +222,8 @@ class _ActivitiesViewState extends State<ActivitiesView> {
             )
           else if (_viewMode == 'Feed')
             ActivityFeedGrid(activities: displayed, appState: widget.appState)
+          else if (isPhone)
+            _buildMobileListView(displayed)
           else
             _buildTableView(displayed),
 
@@ -195,6 +241,77 @@ class _ActivitiesViewState extends State<ActivitiesView> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildMobileListView(List<Activity> items) {
+    return Column(
+      children: items.map((act) {
+        final (label, color, icon) = _sportStyle(act.discipline);
+        final dist = widget.appState.formatActivityDistance(act);
+        final pace = widget.appState.formatActivityPaceOrSpeed(act);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: InkWell(
+            onTap: () => widget.appState.setSelectedActivityId(act.id),
+            borderRadius: BorderRadius.circular(10),
+            child: MacCard(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: color.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Icon(icon, size: 18, color: color),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.appState.displayTitleFor(act),
+                          style: AppTypography.headlineSm,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '$label • ${act.formattedDate}',
+                          style: AppTypography.bodySm,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        dist,
+                        style: AppTypography.telemetryMd.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${act.movingTime} • $pace',
+                        style: AppTypography.telemetrySm,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
     );
   }
 

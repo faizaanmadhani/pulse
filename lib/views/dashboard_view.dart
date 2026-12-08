@@ -11,6 +11,7 @@ import '../components/chart_painters.dart';
 import '../components/garmin_sign_in_dialog.dart';
 import '../components/macos_heatmap_view.dart';
 import '../components/macos_ui.dart';
+import '../utils/responsive.dart';
 import 'activities_view.dart';
 
 class DashboardView extends StatelessWidget {
@@ -22,8 +23,11 @@ class DashboardView extends StatelessWidget {
   Widget build(BuildContext context) {
     final upNext = _selectTodayOrUpNextWorkout();
 
+    final isCompact = Responsive.isCompact(context);
+    final isPhone = Responsive.isPhone(context);
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: isCompact ? Responsive.pagePadding(context) : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -34,6 +38,11 @@ class DashboardView extends StatelessWidget {
 
           if (appState.isSignedIn && appState.syncError != null) ...[
             _buildSyncErrorBanner(),
+            const SizedBox(height: 14),
+          ],
+
+          if (isPhone) ...[
+            _buildMobileQuickStrip(context),
             const SizedBox(height: 14),
           ],
 
@@ -108,6 +117,109 @@ class DashboardView extends StatelessWidget {
     );
   }
 
+  Widget _buildMobileQuickStrip(BuildContext context) {
+    return MacCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text('LAST 7 DAYS', style: AppTypography.labelCaps),
+              const Spacer(),
+              InkWell(
+                onTap: () => appState.setNavIndex(5),
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.strengthViolet.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: AppColors.strengthViolet.withOpacity(0.28),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.flame_fill,
+                        size: 12,
+                        color: AppColors.strengthViolet,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Strength',
+                        style: AppTypography.bodySm.copyWith(
+                          color: AppColors.strengthViolet,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      Icon(
+                        CupertinoIcons.chevron_right,
+                        size: 11,
+                        color: AppColors.strengthViolet,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _mobileVolumePill('Swim', appState.swimVolume7d, AppColors.swimPrimary),
+                const SizedBox(width: 8),
+                _mobileVolumePill('Bike', appState.bikeVolume7d, AppColors.bikeSecondary),
+                const SizedBox(width: 8),
+                _mobileVolumePill('Run', appState.runVolume7d, AppColors.runTertiary),
+                const SizedBox(width: 8),
+                _mobileVolumePill('Strength', appState.strengthVolume7d, AppColors.strengthViolet),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _mobileVolumePill(String label, String value, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLowest,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.borderDivider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$label ',
+            style: AppTypography.bodySm.copyWith(color: AppColors.onSurfaceVariant),
+          ),
+          Text(
+            value,
+            style: AppTypography.telemetrySm.copyWith(
+              color: AppColors.onSurface,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildConnectGarminBanner(BuildContext context) {
     return MacCard(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -135,18 +247,20 @@ class DashboardView extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 14),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 580),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Connect Your Garmin Account', style: AppTypography.headlineMd),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Sign in with Garmin Connect to populate your GPS heatmap, multi-sport totals, training load, HRV, and activities with live data.',
-                      style: AppTypography.bodySm,
-                    ),
-                  ],
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 580),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Connect Your Garmin Account', style: AppTypography.headlineMd),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Sign in with Garmin Connect to populate your GPS heatmap, multi-sport totals, training load, HRV, and activities with live data.',
+                        style: AppTypography.bodySm,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -206,6 +320,19 @@ class DashboardView extends StatelessWidget {
               Expanded(flex: 5, child: acwrCard),
               const SizedBox(width: 12),
               Expanded(flex: 4, child: healthCard),
+            ],
+          );
+        }
+
+        if (constraints.maxWidth < 600) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              acwrCard,
+              const SizedBox(height: 12),
+              raceCard,
+              const SizedBox(height: 12),
+              healthCard,
             ],
           );
         }
@@ -840,98 +967,111 @@ class DashboardView extends StatelessWidget {
     int countOf(SportDiscipline d) => appState.activities.where((a) => a.discipline == d).length;
     final totalActs = appState.activities.isEmpty ? 1 : appState.activities.length;
 
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    final chartCard = MacCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Expanded(
-            flex: 6,
-            child: MacCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('14-Day Activity Distance', style: AppTypography.headlineMd),
-                            const SizedBox(height: 2),
-                            Text(
-                              appState.isSignedIn
-                                  ? '${UnitFormatter.formatDistance(total14dKm, unit)} across recent sessions'
-                                  : 'Daily volume across all synced sports',
-                              style: AppTypography.bodySm,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      MacStatusBadge(label: 'Garmin', color: AppColors.accent),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  InteractiveDailyBarChart(
-                    values: dailyDisplay,
-                    labels: dayLabels,
-                    barColor: AppColors.accent,
-                    unit: unitLabel,
-                    height: 125,
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(dayLabels.first, style: AppTypography.bodySm),
-                      Text(dayLabels[dayLabels.length ~/ 2], style: AppTypography.bodySm),
-                      Text('Today', style: AppTypography.bodySm),
-                    ],
-                  ),
-                ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('14-Day Activity Distance', style: AppTypography.headlineMd),
+                    const SizedBox(height: 2),
+                    Text(
+                      appState.isSignedIn
+                          ? '${UnitFormatter.formatDistance(total14dKm, unit)} across recent sessions'
+                          : 'Daily volume across all synced sports',
+                      style: AppTypography.bodySm,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              MacStatusBadge(label: 'Garmin', color: AppColors.accent),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            flex: 5,
-            child: MacCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Multi-Sport Mix', style: AppTypography.headlineMd),
-                      const SizedBox(height: 2),
-                      Text('Synced session share', style: AppTypography.bodySm),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _buildSportMixRow('Running', countOf(SportDiscipline.run), totalActs, AppColors.runTertiary),
-                  const SizedBox(height: 8),
-                  _buildSportMixRow(
-                    'Cycling',
-                    countOf(SportDiscipline.bike) + countOf(SportDiscipline.indoorBike),
-                    totalActs,
-                    AppColors.bikeSecondary,
-                  ),
-                  const SizedBox(height: 8),
-                  _buildSportMixRow('Swimming', countOf(SportDiscipline.swim), totalActs, AppColors.swimPrimary),
-                  const SizedBox(height: 8),
-                  _buildSportMixRow('Strength', countOf(SportDiscipline.strength), totalActs, AppColors.strengthViolet),
-                ],
-              ),
-            ),
+          const SizedBox(height: 12),
+          InteractiveDailyBarChart(
+            values: dailyDisplay,
+            labels: dayLabels,
+            barColor: AppColors.accent,
+            unit: unitLabel,
+            height: 125,
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(dayLabels.first, style: AppTypography.bodySm),
+              Text(dayLabels[dayLabels.length ~/ 2], style: AppTypography.bodySm),
+              Text('Today', style: AppTypography.bodySm),
+            ],
           ),
         ],
       ),
+    );
+
+    final mixCard = MacCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Multi-Sport Mix', style: AppTypography.headlineMd),
+              const SizedBox(height: 2),
+              Text('Synced session share', style: AppTypography.bodySm),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildSportMixRow('Running', countOf(SportDiscipline.run), totalActs, AppColors.runTertiary),
+          const SizedBox(height: 8),
+          _buildSportMixRow(
+            'Cycling',
+            countOf(SportDiscipline.bike) + countOf(SportDiscipline.indoorBike),
+            totalActs,
+            AppColors.bikeSecondary,
+          ),
+          const SizedBox(height: 8),
+          _buildSportMixRow('Swimming', countOf(SportDiscipline.swim), totalActs, AppColors.swimPrimary),
+          const SizedBox(height: 8),
+          _buildSportMixRow('Strength', countOf(SportDiscipline.strength), totalActs, AppColors.strengthViolet),
+        ],
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 600) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              chartCard,
+              const SizedBox(height: 12),
+              mixCard,
+            ],
+          );
+        }
+
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: 6, child: chartCard),
+              const SizedBox(width: 12),
+              Expanded(flex: 5, child: mixCard),
+            ],
+          ),
+        );
+      },
     );
   }
 

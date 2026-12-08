@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../utils/physiological_metrics.dart';
+import '../utils/responsive.dart';
 import '../utils/unit_formatter.dart';
 
 class ScheduledWorkoutDetailView extends StatefulWidget {
@@ -84,7 +85,9 @@ class _ScheduledWorkoutDetailViewState
         brickLegMatched != null;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: Responsive.isCompact(context)
+          ? Responsive.pagePadding(context)
+          : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

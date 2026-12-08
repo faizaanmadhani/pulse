@@ -104,14 +104,16 @@ class _TimeInZoneCardState extends State<TimeInZoneCard> {
                         : AppColors.error,
                   ),
                   const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(widget.title, style: AppTypography.headlineMd),
-                      if (widget.subtitle != null &&
-                          widget.subtitle!.trim().isNotEmpty)
-                        Text(widget.subtitle!, style: AppTypography.bodySm),
-                    ],
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(widget.title, style: AppTypography.headlineMd),
+                        if (widget.subtitle != null &&
+                            widget.subtitle!.trim().isNotEmpty)
+                          Text(widget.subtitle!, style: AppTypography.bodySm),
+                      ],
+                    ),
                   ),
                 ],
               ),

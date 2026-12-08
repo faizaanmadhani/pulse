@@ -12,6 +12,7 @@ import '../components/garmin_sign_in_dialog.dart';
 import '../components/macos_ui.dart';
 import '../components/zones_and_drift_cards.dart';
 import '../utils/physiological_metrics.dart';
+import '../utils/responsive.dart';
 import '../utils/unit_formatter.dart';
 
 class AnalyticsView extends StatefulWidget {
@@ -117,7 +118,9 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     final visiblePmc = pmc.length > sliceLen ? pmc.sublist(pmc.length - sliceLen) : pmc;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: Responsive.isCompact(context)
+          ? Responsive.pagePadding(context)
+          : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -139,11 +142,14 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                   ),
                 ],
               ),
-              MacSegmentedControl<String>(
-                items: const ['4W', '12W', '6M', '1Y', 'ALL'],
-                selected: _selectedWindow,
-                labelBuilder: (s) => s,
-                onChanged: (val) => setState(() => _selectedWindow = val),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: MacSegmentedControl<String>(
+                  items: const ['4W', '12W', '6M', '1Y', 'ALL'],
+                  selected: _selectedWindow,
+                  labelBuilder: (s) => s,
+                  onChanged: (val) => setState(() => _selectedWindow = val),
+                ),
               ),
             ],
           ),
@@ -702,7 +708,13 @@ class _AnalyticsViewState extends State<AnalyticsView> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('Performance Management Chart', style: AppTypography.headlineMd),
+                  Flexible(
+                    child: Text(
+                      'Performance Management Chart',
+                      style: AppTypography.headlineMd,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                   if (focusedLabel != null) ...[
                     const SizedBox(width: 8),
                     MacStatusBadge(label: 'Focused: $focusedLabel', color: AppColors.accent),
@@ -1098,11 +1110,14 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                   ),
                 ],
               ),
-              MacSegmentedControl<String>(
-                items: const ['All', 'Running', 'Cycling', 'Swimming'],
-                selected: _prSportFilter,
-                labelBuilder: (s) => s,
-                onChanged: (v) => setState(() => _prSportFilter = v),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: MacSegmentedControl<String>(
+                  items: const ['All', 'Running', 'Cycling', 'Swimming'],
+                  selected: _prSportFilter,
+                  labelBuilder: (s) => s,
+                  onChanged: (v) => setState(() => _prSportFilter = v),
+                ),
               ),
             ],
           ),
@@ -1557,7 +1572,13 @@ class _AnalyticsViewState extends State<AnalyticsView> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('Aerobic Efficiency Trend', style: AppTypography.headlineMd),
+                      Flexible(
+                        child: Text(
+                          'Aerobic Efficiency Trend',
+                          style: AppTypography.headlineMd,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                       if (trendPct != null) ...[
                         const SizedBox(width: 8),
                         MacStatusBadge(
@@ -1667,52 +1688,79 @@ class _AnalyticsViewState extends State<AnalyticsView> {
       ),
     ];
 
+    final cards = stats.map((entry) {
+      final (name, discipline, list, color) = entry;
+      final totalKm = list.fold<double>(0, (s, a) => s + a.distanceKm);
+      final totalHours = list.fold<double>(0, (s, a) => s + a.durationSeconds) / 3600.0;
+      final totalElev = list.fold<double>(0, (s, a) => s + a.elevationGainM);
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceLowest,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.borderDivider),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            MacStatusBadge(label: name, color: color),
+            const SizedBox(height: 8),
+            Text(
+              totalKm > 0
+                  ? UnitFormatter.formatDistance(totalKm, unit, discipline: discipline)
+                  : '${list.length} ${list.length == 1 ? 'session' : 'sessions'}',
+              style: AppTypography.telemetryLg,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${totalHours.toStringAsFixed(1)} hrs • ${UnitFormatter.formatElevation(totalElev, unit)} elev',
+              style: AppTypography.bodySm,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      );
+    }).toList();
+
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Totals Across Synced Activities', style: AppTypography.headlineMd),
           const SizedBox(height: 12),
-          Row(
-            children: stats.asMap().entries.map((mapEntry) {
-              final isLast = mapEntry.key == stats.length - 1;
-              final (name, discipline, list, color) = mapEntry.value;
-              final totalKm = list.fold<double>(0, (s, a) => s + a.distanceKm);
-              final totalHours = list.fold<double>(0, (s, a) => s + a.durationSeconds) / 3600.0;
-              final totalElev = list.fold<double>(0, (s, a) => s + a.elevationGainM);
-              return Expanded(
-                child: Container(
-                  margin: EdgeInsets.only(right: isLast ? 0 : 10),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceLowest,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.borderDivider),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      MacStatusBadge(label: name, color: color),
-                      const SizedBox(height: 8),
-                      Text(
-                        totalKm > 0
-                            ? UnitFormatter.formatDistance(totalKm, unit, discipline: discipline)
-                            : '${list.length} ${list.length == 1 ? 'session' : 'sessions'}',
-                        style: AppTypography.telemetryLg,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${totalHours.toStringAsFixed(1)} hrs • ${UnitFormatter.formatElevation(totalElev, unit)} elev',
-                        style: AppTypography.bodySm,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
+          if (Responsive.isPhone(context))
+            Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: cards[0]),
+                    const SizedBox(width: 10),
+                    Expanded(child: cards[1]),
+                  ],
                 ),
-              );
-            }).toList(),
-          ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: cards[2]),
+                    const SizedBox(width: 10),
+                    Expanded(child: cards[3]),
+                  ],
+                ),
+              ],
+            )
+          else
+            Row(
+              children: cards.asMap().entries.map((mapEntry) {
+                final isLast = mapEntry.key == cards.length - 1;
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(right: isLast ? 0 : 10),
+                    child: mapEntry.value,
+                  ),
+                );
+              }).toList(),
+            ),
         ],
       ),
     );

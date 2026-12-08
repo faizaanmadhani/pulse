@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../utils/physiological_metrics.dart';
+import '../utils/responsive.dart';
 import '../utils/unit_formatter.dart';
 import '../components/activity_telemetry_stack.dart';
 import '../components/macos_heatmap_view.dart';
@@ -67,7 +68,9 @@ class _ActivityDetailViewState extends State<ActivityDetailView> {
     final unit = appState.unitSystem;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: Responsive.isCompact(context)
+          ? Responsive.pagePadding(context)
+          : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
