@@ -163,7 +163,7 @@ class ChatGptAuthStore {
       try {
         await tmpFile.writeAsString(encoded, flush: true);
 
-        if (!Platform.isWindows) {
+        if (!Platform.isWindows && !Platform.isIOS) {
           try {
             await Process.run('chmod', ['600', tmpFile.path]);
           } catch (_) {}
@@ -172,7 +172,7 @@ class ChatGptAuthStore {
         await tmpFile.rename(file.path);
         renamed = true;
 
-        if (!Platform.isWindows) {
+        if (!Platform.isWindows && !Platform.isIOS) {
           try {
             await Process.run('chmod', ['600', file.path]);
           } catch (_) {}

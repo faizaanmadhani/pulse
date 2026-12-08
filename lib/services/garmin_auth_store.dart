@@ -138,7 +138,7 @@ class GarminAuthStore {
     };
     await file.writeAsString(jsonEncode(payload));
     // Best-effort restrict file permissions to current user (0600) on macOS/Linux.
-    if (!Platform.isWindows) {
+    if (!Platform.isWindows && !Platform.isIOS) {
       try {
         await Process.run('chmod', ['600', file.path]);
       } catch (_) {}

@@ -1,8 +1,12 @@
 import 'dart:io';
 
-/// Native macOS URL opener with strict HTTPS scheme validation.
+import 'package:flutter/services.dart';
+
+/// Native macOS/iOS URL opener with strict HTTPS scheme validation.
 class UrlOpener {
   const UrlOpener._();
+  static const MethodChannel _channel =
+      MethodChannel('com.pulse.training/url_opener');
 
   /// Returns true if [url] is a well-formed `https://` URL with a non-empty host.
   static bool isValidHttpsUrl(String url) {
@@ -22,6 +26,12 @@ class UrlOpener {
     }
     final normalized = Uri.parse(url.trim()).toString();
     try {
+      if (Platform.isIOS) {
+        final opened = await _channel.invokeMethod<bool>('openUrl', {
+          'url': normalized,
+        });
+        return opened ?? false;
+      }
       if (Platform.isMacOS) {
         final result = await Process.run('open', [normalized]);
         return result.exitCode == 0;
