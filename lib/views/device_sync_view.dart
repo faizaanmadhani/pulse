@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
@@ -8,6 +10,7 @@ import '../components/garmin_sign_in_dialog.dart';
 import '../components/gear_tracker_card.dart';
 import '../components/strava_connect_dialog.dart';
 import '../components/macos_ui.dart';
+import '../utils/responsive.dart';
 
 class DeviceSyncView extends StatelessWidget {
   final AppState appState;
@@ -16,8 +19,9 @@ class DeviceSyncView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isCompact = Responsive.isCompact(context);
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: isCompact ? Responsive.pagePadding(context) : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -65,10 +69,12 @@ class DeviceSyncView extends StatelessWidget {
           // Synced Data Summary
           _buildSyncSummaryCard(),
 
-          const SizedBox(height: 16),
+          if (!Platform.isIOS) ...[
+            const SizedBox(height: 16),
 
-          // App Version & GitHub Releases Auto-Update Card
-          _buildAppUpdateCard(context),
+            // App Version & GitHub Releases Auto-Update Card (macOS DMG only)
+            _buildAppUpdateCard(context),
+          ],
         ],
       ),
     );
@@ -76,94 +82,112 @@ class DeviceSyncView extends StatelessWidget {
 
   Widget _buildGarminAccountCard(BuildContext context) {
     final profile = appState.userProfile;
-    return MacCard(
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: appState.isSignedIn
-                  ? AppColors.accent.withOpacity(0.14)
-                  : AppColors.surfaceLow,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Center(
-              child: appState.isSignedIn
-                  ? Text(
-                      profile?.initials ?? 'G',
-                      style: AppTypography.headlineLg.copyWith(color: AppColors.accent),
-                    )
-                  : Icon(CupertinoIcons.person_crop_circle, size: 26, color: AppColors.outline),
-            ),
+    final isPhone = Responsive.isPhone(context);
+    final infoRow = Row(
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: appState.isSignedIn
+                ? AppColors.accent.withOpacity(0.14)
+                : AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(8),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        appState.isSignedIn
-                            ? (profile?.fullName.isNotEmpty == true
-                                ? profile!.fullName
-                                : (profile?.displayName ?? 'Garmin Connect Account'))
-                            : 'Garmin Connect',
-                        style: AppTypography.headlineMd,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+          child: Center(
+            child: appState.isSignedIn
+                ? Text(
+                    profile?.initials ?? 'G',
+                    style: AppTypography.headlineLg.copyWith(color: AppColors.accent),
+                  )
+                : Icon(CupertinoIcons.person_crop_circle, size: 26, color: AppColors.outline),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      appState.isSignedIn
+                          ? (profile?.fullName.isNotEmpty == true
+                              ? profile!.fullName
+                              : (profile?.displayName ?? 'Garmin Connect Account'))
+                          : 'Garmin Connect',
+                      style: AppTypography.headlineMd,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: 8),
-                    MacStatusBadge(
-                      label: appState.isSignedIn ? 'Connected' : 'Not Connected',
-                      color: appState.isSignedIn ? AppColors.runTertiary : AppColors.outline,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  appState.isSignedIn
-                      ? '${appState.lastSyncedLabel} • ${appState.activities.length} activities loaded'
-                      : 'Sign in with your Garmin Connect account to pull your real activities, devices, and health metrics.',
-                  style: AppTypography.bodySm,
-                ),
-                if (appState.syncError != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    appState.syncError!,
-                    style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                  ),
+                  const SizedBox(width: 8),
+                  MacStatusBadge(
+                    label: appState.isSignedIn ? 'Connected' : 'Not Connected',
+                    color: appState.isSignedIn ? AppColors.runTertiary : AppColors.outline,
                   ),
                 ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                appState.isSignedIn
+                    ? '${appState.lastSyncedLabel} • ${appState.activities.length} activities loaded'
+                    : 'Sign in with your Garmin Connect account to pull your real activities, devices, and health metrics.',
+                style: AppTypography.bodySm,
+              ),
+              if (appState.syncError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  appState.syncError!,
+                  style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+    final actions = <Widget>[
+      if (appState.isSignedIn) ...[
+        MacPushButton(
+          label: appState.isSyncing ? 'Syncing...' : 'Sync Now',
+          icon: CupertinoIcons.arrow_2_circlepath,
+          isPrimary: true,
+          isLoading: appState.isSyncing,
+          onPressed: appState.isSyncing ? null : () => appState.syncFromGarmin(),
+        ),
+        MacPushButton(
+          label: 'Sign Out',
+          isDestructive: true,
+          onPressed: () => appState.signOutGarmin(),
+        ),
+      ] else
+        MacPushButton(
+          label: 'Sign in with Garmin',
+          icon: CupertinoIcons.person_crop_circle_badge_checkmark,
+          isPrimary: true,
+          onPressed: () => showGarminSignInDialog(context, appState),
+        ),
+    ];
+
+    return MacCard(
+      child: isPhone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: infoRow),
+                const SizedBox(width: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
               ],
             ),
-          ),
-          const SizedBox(width: 12),
-          if (appState.isSignedIn) ...[
-            MacPushButton(
-              label: appState.isSyncing ? 'Syncing...' : 'Sync Now',
-              icon: CupertinoIcons.arrow_2_circlepath,
-              isPrimary: true,
-              isLoading: appState.isSyncing,
-              onPressed: appState.isSyncing ? null : () => appState.syncFromGarmin(),
-            ),
-            const SizedBox(width: 8),
-            MacPushButton(
-              label: 'Sign Out',
-              isDestructive: true,
-              onPressed: () => appState.signOutGarmin(),
-            ),
-          ] else
-            MacPushButton(
-              label: 'Sign in with Garmin',
-              icon: CupertinoIcons.person_crop_circle_badge_checkmark,
-              isPrimary: true,
-              onPressed: () => showGarminSignInDialog(context, appState),
-            ),
-        ],
-      ),
     );
   }
 
@@ -171,104 +195,123 @@ class DeviceSyncView extends StatelessWidget {
     const stravaOrange = Color(0xFFFC4C02);
     final isConnected = appState.isStravaConnected;
     final athleteName = appState.stravaSession?.athleteName;
+    final isPhone = Responsive.isPhone(context);
 
-    return MacCard(
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isConnected ? stravaOrange.withOpacity(0.14) : AppColors.surfaceLow,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Center(
-              child: Icon(
-                CupertinoIcons.flame_fill,
-                size: 24,
-                color: isConnected ? stravaOrange : AppColors.outline,
-              ),
+    final infoRow = Row(
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isConnected ? stravaOrange.withOpacity(0.14) : AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Center(
+            child: Icon(
+              CupertinoIcons.flame_fill,
+              size: 24,
+              color: isConnected ? stravaOrange : AppColors.outline,
             ),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        isConnected
-                            ? (athleteName != null && athleteName.isNotEmpty
-                                ? 'Strava • $athleteName'
-                                : 'Strava Connected')
-                            : 'Strava Enrichment',
-                        style: AppTypography.headlineMd,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      isConnected
+                          ? (athleteName != null && athleteName.isNotEmpty
+                              ? 'Strava • $athleteName'
+                              : 'Strava Connected')
+                          : 'Strava Enrichment',
+                      style: AppTypography.headlineMd,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: 8),
-                    MacStatusBadge(
-                      label: isConnected ? 'Connected' : 'Not Connected',
-                      color: isConnected ? stravaOrange : AppColors.outline,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  isConnected
-                      ? '${appState.stravaMatchedCount} Garmin activities joined with Strava titles, descriptions, kudos, comments & segment PRs'
-                      : 'Connect Strava to join your Garmin workouts with Strava titles, descriptions, kudos, comments, and segment PRs.',
-                  style: AppTypography.bodySm,
-                ),
-                if (appState.stravaError != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    appState.stravaError!,
-                    style: AppTypography.bodySm.copyWith(color: AppColors.error),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(width: 8),
+                  MacStatusBadge(
+                    label: isConnected ? 'Connected' : 'Not Connected',
+                    color: isConnected ? stravaOrange : AppColors.outline,
                   ),
                 ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                isConnected
+                    ? '${appState.stravaMatchedCount} Garmin activities joined with Strava titles, descriptions, kudos, comments & segment PRs'
+                    : 'Connect Strava to join your Garmin workouts with Strava titles, descriptions, kudos, comments, and segment PRs.',
+                style: AppTypography.bodySm,
+              ),
+              if (appState.stravaError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  appState.stravaError!,
+                  style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actions = <Widget>[
+      if (isConnected) ...[
+        MacPushButton(
+          label: appState.isSyncingStrava ? 'Syncing' : 'Sync Strava',
+          icon: CupertinoIcons.arrow_2_circlepath,
+          isLoading: appState.isSyncingStrava,
+          onPressed: appState.isSyncingStrava ? null : () => appState.syncFromStrava(),
+        ),
+        MacPushButton(
+          label: 'Disconnect',
+          isDestructive: true,
+          onPressed: () => appState.disconnectStrava(),
+        ),
+      ] else
+        MacPushButton(
+          label: 'Connect Strava',
+          icon: CupertinoIcons.link,
+          isPrimary: true,
+          onPressed: () {
+            showStravaConnectDialog(
+              context,
+              onConnectOAuth: ({required clientId, required clientSecret}) =>
+                  appState.connectStravaOAuth(
+                clientId: clientId,
+                clientSecret: clientSecret,
+              ),
+              onConnectAccessToken: (token) => appState.connectStravaAccessToken(token),
+              initialError: appState.stravaError,
+            );
+          },
+        ),
+    ];
+
+    return MacCard(
+      child: isPhone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: infoRow),
+                const SizedBox(width: 12),
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
               ],
             ),
-          ),
-          const SizedBox(width: 12),
-          if (isConnected) ...[
-            MacPushButton(
-              label: appState.isSyncingStrava ? 'Syncing' : 'Sync Strava',
-              icon: CupertinoIcons.arrow_2_circlepath,
-              isLoading: appState.isSyncingStrava,
-              onPressed: appState.isSyncingStrava ? null : () => appState.syncFromStrava(),
-            ),
-            const SizedBox(width: 8),
-            MacPushButton(
-              label: 'Disconnect',
-              isDestructive: true,
-              onPressed: () => appState.disconnectStrava(),
-            ),
-          ] else
-            MacPushButton(
-              label: 'Connect Strava',
-              icon: CupertinoIcons.link,
-              isPrimary: true,
-              onPressed: () {
-                showStravaConnectDialog(
-                  context,
-                  onConnectOAuth: ({required clientId, required clientSecret}) =>
-                      appState.connectStravaOAuth(
-                    clientId: clientId,
-                    clientSecret: clientSecret,
-                  ),
-                  onConnectAccessToken: (token) => appState.connectStravaAccessToken(token),
-                  initialError: appState.stravaError,
-                );
-              },
-            ),
-        ],
-      ),
     );
   }
 
@@ -276,61 +319,84 @@ class DeviceSyncView extends StatelessWidget {
     const coachTeal = Color(0xFF10A37F);
 
     return MacCard(
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: coachTeal.withOpacity(0.14),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Center(
-              child: Icon(
-                CupertinoIcons.sparkles,
-                size: 24,
-                color: coachTeal,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 520;
+          final infoRow = Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: coachTeal.withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Center(
+                  child: Icon(
+                    CupertinoIcons.sparkles,
+                    size: 24,
+                    color: coachTeal,
+                  ),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Flexible(
-                      child: Text(
-                        'AI Coach Skill (Any AI + Slack MCP)',
-                        style: AppTypography.headlineMd,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'AI Coach Skill (Any AI + Slack MCP)',
+                            style: AppTypography.headlineMd,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const MacStatusBadge(
+                          label: 'Skill Ready',
+                          color: coachTeal,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    const MacStatusBadge(
-                      label: 'Skill Ready',
-                      color: coachTeal,
+                    const SizedBox(height: 3),
+                    Text(
+                      'Copy the Pulse Coach Skill into your preferred AI assistant to build personalized plans (auto-detecting Slack MCP mileage logs when available), then paste the exported JSON into Training Plan.',
+                      style: AppTypography.bodySm,
                     ),
                   ],
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  'Copy the Pulse Coach Skill into your preferred AI assistant to build personalized plans (auto-detecting Slack MCP mileage logs when available), then paste the exported JSON into Training Plan.',
-                  style: AppTypography.bodySm,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          MacPushButton(
+              ),
+            ],
+          );
+          final button = MacPushButton(
             label: 'Open Training Plan',
             icon: CupertinoIcons.sparkles,
             isPrimary: true,
             onPressed: () => appState.setNavIndex(2),
-          ),
-        ],
+          );
+
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerLeft, child: button),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: infoRow),
+              const SizedBox(width: 12),
+              button,
+            ],
+          );
+        },
       ),
     );
   }
@@ -376,7 +442,9 @@ class DeviceSyncView extends StatelessWidget {
           else
             LayoutBuilder(
               builder: (context, constraints) {
-                final cols = constraints.maxWidth > 900 ? 3 : 2;
+                final cols = constraints.maxWidth > 900
+                    ? 3
+                    : (constraints.maxWidth < 520 ? 1 : 2);
                 return GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
@@ -477,83 +545,101 @@ class DeviceSyncView extends StatelessWidget {
     final update = appState.availableUpdate;
     final isChecking = appState.isCheckingForUpdates;
     final isInstalling = appState.isInstallingUpdate;
+    final isPhone = Responsive.isPhone(context);
+
+    final infoRow = Row(
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: (update != null ? AppColors.runTertiary : AppColors.accent)
+                .withOpacity(0.14),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(
+            update != null
+                ? CupertinoIcons.arrow_down_circle_fill
+                : CupertinoIcons.cloud_download,
+            size: 18,
+            color: update != null ? AppColors.runTertiary : AppColors.accent,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text('Pulse App Updates', style: AppTypography.headlineMd),
+                  MacStatusBadge(
+                    label: 'v${appState.appVersion}',
+                    color: AppColors.accent,
+                  ),
+                  if (update != null)
+                    MacStatusBadge(
+                      label: '${update.tagName} Available',
+                      color: AppColors.runTertiary,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                appState.updateStatusMessage ??
+                    'Checks GitHub Releases (faizaanmadhani/pulse) and updates in place without unlinking Garmin or Strava.',
+                style: AppTypography.bodySm,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actionButton = (update != null && update.canAutoInstall)
+        ? MacPushButton(
+            label: isInstalling
+                ? 'Installing…'
+                : 'Install ${update.tagName} & Relaunch',
+            icon: CupertinoIcons.arrow_down_circle_fill,
+            isPrimary: true,
+            isLoading: isInstalling,
+            onPressed: isInstalling ? null : appState.installAvailableUpdate,
+          )
+        : MacPushButton(
+            label: isChecking ? 'Checking…' : 'Check for Updates',
+            icon: CupertinoIcons.refresh,
+            isLoading: isChecking,
+            onPressed: isChecking || isInstalling
+                ? null
+                : () => appState.checkForUpdates(silent: false),
+          );
 
     return MacCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: (update != null ? AppColors.runTertiary : AppColors.accent)
-                      .withOpacity(0.14),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(
-                  update != null
-                      ? CupertinoIcons.arrow_down_circle_fill
-                      : CupertinoIcons.cloud_download,
-                  size: 18,
-                  color: update != null ? AppColors.runTertiary : AppColors.accent,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text('Pulse App Updates', style: AppTypography.headlineMd),
-                        const SizedBox(width: 8),
-                        MacStatusBadge(
-                          label: 'v${appState.appVersion}',
-                          color: AppColors.accent,
-                        ),
-                        if (update != null) ...[
-                          const SizedBox(width: 6),
-                          MacStatusBadge(
-                            label: '${update.tagName} Available',
-                            color: AppColors.runTertiary,
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      appState.updateStatusMessage ??
-                          'Checks GitHub Releases (faizaanmadhani/pulse) and updates in place without unlinking Garmin or Strava.',
-                      style: AppTypography.bodySm,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              if (update != null && update.canAutoInstall)
-                MacPushButton(
-                  label: isInstalling
-                      ? 'Installing…'
-                      : 'Install ${update.tagName} & Relaunch',
-                  icon: CupertinoIcons.arrow_down_circle_fill,
-                  isPrimary: true,
-                  isLoading: isInstalling,
-                  onPressed: isInstalling ? null : appState.installAvailableUpdate,
-                )
-              else
-                MacPushButton(
-                  label: isChecking ? 'Checking…' : 'Check for Updates',
-                  icon: CupertinoIcons.refresh,
-                  isLoading: isChecking,
-                  onPressed: isChecking || isInstalling
-                      ? null
-                      : () => appState.checkForUpdates(silent: false),
-                ),
-            ],
-          ),
+          if (isPhone)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerLeft, child: actionButton),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(child: infoRow),
+                const SizedBox(width: 12),
+                actionButton,
+              ],
+            ),
           if (isInstalling) ...[
             const SizedBox(height: 12),
             ClipRRect(

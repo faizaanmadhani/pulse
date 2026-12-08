@@ -3,6 +3,8 @@ import 'theme/app_colors.dart';
 import 'state/app_state.dart';
 import 'components/top_hud.dart';
 import 'components/navigation_sidebar.dart';
+import 'components/mobile_shell.dart';
+import 'utils/responsive.dart';
 import 'views/dashboard_view.dart';
 import 'views/calendar_view.dart';
 import 'views/training_plan_view.dart';
@@ -63,31 +65,41 @@ class _PulseTrainingAppState extends State<PulseTrainingApp> {
               thickness: WidgetStateProperty.all(6),
             ),
           ),
-          home: Scaffold(
-            backgroundColor: AppColors.surfaceLowest,
-            body: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Native macOS full-height Sidebar
-                NavigationSidebar(appState: _appState),
+          home: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < Responsive.compactBreakpoint) {
+                return MobileShell(
+                  appState: _appState,
+                  child: _buildActiveView(_appState.currentNavIndex),
+                );
+              }
+              return Scaffold(
+                backgroundColor: AppColors.surfaceLowest,
+                body: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Native macOS full-height Sidebar
+                    NavigationSidebar(appState: _appState),
 
-                // Right Content Column: Unified Toolbar + Main View
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TopHud(appState: _appState),
-                      Expanded(
-                        child: Container(
-                          color: AppColors.surfaceLowest,
-                          child: _buildActiveView(_appState.currentNavIndex),
-                        ),
+                    // Right Content Column: Unified Toolbar + Main View
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TopHud(appState: _appState),
+                          Expanded(
+                            child: Container(
+                              color: AppColors.surfaceLowest,
+                              child: _buildActiveView(_appState.currentNavIndex),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
         );
       },

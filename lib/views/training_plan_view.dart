@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../components/macos_ui.dart';
+import '../utils/responsive.dart';
 import '../models/activity.dart';
 import '../models/training_plan.dart';
 import '../state/app_state.dart';
@@ -114,7 +115,9 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     final errorMessage = _localError ?? appState.planError;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: Responsive.isCompact(context)
+          ? Responsive.pagePadding(context)
+          : const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -762,9 +765,12 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
                     color: AppColors.accent,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    'Import Exported Plan JSON',
-                    style: AppTypography.headlineMd,
+                  Flexible(
+                    child: Text(
+                      'Import Exported Plan JSON',
+                      style: AppTypography.headlineMd,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
               ),
@@ -1262,6 +1268,58 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
           athleteContext: athleteContext,
         ),
         const SizedBox(height: 16),
+        if (Responsive.isCompact(context) && plan.weeks.isNotEmpty) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: plan.weeks.map((week) {
+                final isSelected = _expandedWeeks.contains(week.weekNumber);
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InkWell(
+                    onTap: () {
+                      setState(() {
+                        if (isSelected) {
+                          _expandedWeeks.remove(week.weekNumber);
+                        } else {
+                          _expandedWeeks.add(week.weekNumber);
+                        }
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? AppColors.accent
+                            : AppColors.surfaceContainer,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: isSelected
+                              ? AppColors.accent
+                              : AppColors.borderSubtle,
+                        ),
+                      ),
+                      child: Text(
+                        'W${week.weekNumber} • ${week.phaseName}',
+                        style: AppTypography.bodySm.copyWith(
+                          color: isSelected
+                              ? Colors.white
+                              : AppColors.onSurface,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         for (final week in plan.weeks) ...[
           _buildWeekCard(week),
           const SizedBox(height: 12),
@@ -1663,73 +1721,93 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     required List<String> triggers,
   }) {
     final warningColor = AppColors.bikeSecondary;
-    return MacCard(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: warningColor.withOpacity(0.14),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(
-              CupertinoIcons.exclamationmark_triangle_fill,
-              size: 20,
-              color: warningColor,
-            ),
+    final isPhone = Responsive.isPhone(context);
+
+    final infoRow = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: warningColor.withOpacity(0.14),
+            borderRadius: BorderRadius.circular(8),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      'Proactive Adaptation Recommended',
-                      style: AppTypography.headlineMd,
-                    ),
-                    MacStatusBadge(
-                      label: 'Auto-Detected',
-                      color: warningColor,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  triggers.join(' • '),
-                  style: AppTypography.bodySm,
-                ),
-              ],
-            ),
+          child: Icon(
+            CupertinoIcons.exclamationmark_triangle_fill,
+            size: 20,
+            color: warningColor,
           ),
-          const SizedBox(width: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              MacPushButton(
-                label: 'Adapt Remaining Plan',
-                icon: CupertinoIcons.sparkles,
-                isPrimary: true,
-                onPressed: () => _showAdaptPlanDialog(context, plan),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Proactive Adaptation Recommended',
+                    style: AppTypography.headlineMd,
+                  ),
+                  MacStatusBadge(
+                    label: 'Auto-Detected',
+                    color: warningColor,
+                  ),
+                ],
               ),
-              MacPushButton(
-                label: 'Dismiss',
-                onPressed: () => setState(
-                  () => _dismissedAdaptationBannerPlanIds.add(plan.id),
-                ),
+              const SizedBox(height: 3),
+              Text(
+                triggers.join(' • '),
+                style: AppTypography.bodySm,
               ),
             ],
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        MacPushButton(
+          label: 'Adapt Remaining Plan',
+          icon: CupertinoIcons.sparkles,
+          isPrimary: true,
+          onPressed: () => _showAdaptPlanDialog(context, plan),
+        ),
+        MacPushButton(
+          label: 'Dismiss',
+          onPressed: () => setState(
+            () => _dismissedAdaptationBannerPlanIds.add(plan.id),
+          ),
+        ),
+      ],
+    );
+
+    return MacCard(
+      child: isPhone
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                actions,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: infoRow),
+                const SizedBox(width: 12),
+                actions,
+              ],
+            ),
     );
   }
 
@@ -1737,7 +1815,7 @@ class _TrainingPlanViewState extends State<TrainingPlanView> {
     BuildContext context,
     TrainingPlan plan,
   ) async {
-    final adapted = await showDialog<bool>(
+    final adapted = await Responsive.showAdaptiveModal<bool>(
       context: context,
       barrierDismissible: true,
       builder: (_) => _AdaptPlanDialog(
@@ -1853,51 +1931,40 @@ class _AdaptPlanDialogState extends State<_AdaptPlanDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: AppColors.surfaceContainer,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: AppColors.borderSubtle),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      CupertinoIcons.sparkles,
-                      size: 18,
-                      color: AppColors.accent,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Adapt Remaining Plan',
-                        style: AppTypography.headlineLg,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Copy the adaptation prompt (with your Garmin adherence, CTL/ATL/TSB, Slack MCP instructions, and current plan JSON) into your preferred AI assistant, then paste the adapted JSON below. Past, completed, and skipped workouts are preserved verbatim.',
-                  style: AppTypography.bodySm,
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  '1. Optional Athlete Feedback',
-                  style: AppTypography.headlineSm,
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _feedbackController,
-                  minLines: 2,
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              CupertinoIcons.sparkles,
+              size: 18,
+              color: AppColors.accent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Adapt Remaining Plan',
+                style: AppTypography.headlineLg,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Copy the adaptation prompt (with your Garmin adherence, CTL/ATL/TSB, Slack MCP instructions, and current plan JSON) into your preferred AI assistant, then paste the adapted JSON below. Past, completed, and skipped workouts are preserved verbatim.',
+          style: AppTypography.bodySm,
+        ),
+        const SizedBox(height: 14),
+        Text(
+          '1. Optional Athlete Feedback',
+          style: AppTypography.headlineSm,
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _feedbackController,
+          minLines: 2,
                   maxLines: 3,
                   style: AppTypography.bodyMd.copyWith(color: AppColors.onSurface),
                   decoration: InputDecoration(
@@ -2019,8 +2086,10 @@ class _AdaptPlanDialogState extends State<_AdaptPlanDialog> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     MacPushButton(
                       label: 'Cancel',
@@ -2031,7 +2100,6 @@ class _AdaptPlanDialogState extends State<_AdaptPlanDialog> {
                               Navigator.of(context).pop(false);
                             },
                     ),
-                    const SizedBox(width: 8),
                     MacPushButton(
                       label: _importing ? 'Importing…' : 'Import Adapted Plan',
                       icon: CupertinoIcons.checkmark_seal_fill,
@@ -2042,8 +2110,23 @@ class _AdaptPlanDialogState extends State<_AdaptPlanDialog> {
                   ],
                 ),
               ],
-            ),
-          ),
+            );
+
+    if (Responsive.isCompact(context)) {
+      return content;
+    }
+
+    return Dialog(
+      backgroundColor: AppColors.surfaceContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: AppColors.borderSubtle),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(child: content),
         ),
       ),
     );
