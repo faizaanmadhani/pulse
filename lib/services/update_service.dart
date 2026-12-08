@@ -44,7 +44,7 @@ class UpdateException implements Exception {
 class UpdateService {
   static const String repoOwner = 'faizaanmadhani';
   static const String repoName = 'pulse';
-  static const String fallbackVersion = '1.4.0';
+  static const String fallbackVersion = '1.5.0';
   static const String bundleIdentifier = 'com.example.pulseTrainingHub';
   static const Duration _httpTimeout = Duration(seconds: 15);
 
